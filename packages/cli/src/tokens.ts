@@ -5,6 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { SCOPE_RANK } from "@cospi/core";
 import type { PrincipalDef } from "@cospi/modelgw";
 
 export type TokenScope = "admin" | "panel" | "chat" | "worker";
@@ -89,9 +90,8 @@ export function revokeToken(stateDir: string, who: string): (TokenAction & { rev
 
 // ---- issue#119 token 自助申请(面板自助+TTL+需批模式) ----
 
-const SCOPE_RANK: Record<TokenScope, number> = { worker: 0, panel: 1, chat: 2, admin: 3 };
-
-/** 越权申请闸(单调降权):申请档不得高于自身——admin 档仅 admin 可申,其余只许降权或平权。 */
+/** 越权申请闸(单调降权):申请档不得高于自身——admin 档仅 admin 可申,其余只许降权或平权。
+ *  档位阶梯用 @cospi/core 的 `SCOPE_RANK`(与鉴权闸同一把尺,不在这里再抄一份)。 */
 export function canRequestScope(callerScope: TokenScope, want: TokenScope): boolean {
   return SCOPE_RANK[want] <= SCOPE_RANK[callerScope];
 }

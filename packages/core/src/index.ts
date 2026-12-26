@@ -22,6 +22,23 @@ export type { SubmitInput, InlineExecResult, LedgerRecord, Stage, TicketSource, 
 export { assembleAnalysis, analysisPrompt, renderAnalysisData } from "./analysis.ts";
 export type { AnalysisScope, AnalysisAgg, AnalysisGroup, AnalysisData, AnalysisRefusal, AnalysisResult } from "./analysis.ts";
 export { principalOf, setPrincipal, type Principal } from "./principal.ts";
+// 身份/管理权限判定面(单一真源):轴一「有没有身份」与轴二「是不是管理档」两条互不相干的轴 + 一张访问面档位表。
+export {
+  ANON_USER,
+  isPrincipal,
+  isSharedTicket,
+  isAdmin,
+  viewScopeOf,
+  rankAtLeast,
+  SCOPE_RANK,
+  ACCESS_FACES,
+  WORKER_FACES,
+  rankOfPath,
+  workerAllowed,
+  pathAllowed,
+  type AccessRank,
+  type ViewScope,
+} from "./access.ts";
 export { decideNext, confidenceOf, sanitizeReport, type TriageState, type TriageBudget, type TriageDecision, type TriageAction } from "./triage.ts";
 export { resolveEvidence, redactPii, type ResolveResult, type EvidenceRefLike } from "./l3.ts";
 export { replayCompare, replayStats, candidateDue, checkPatchPaths, decaySkills, capSkills, DENY_PATHS, type ReplayOutcome, type ReplayCompareResult } from "./selfdev.ts";

@@ -23,7 +23,7 @@ export const OPENAPI_SPEC = {
       "本文档版本独立于包版本。覆盖 cli 路由面(/v1/*)、票面交换(/v1/auth)、插件入站(/v1/plugin/{name}/{path})与面板只读面(/panel/*)。" +
       "模型网关口(/v1/models、/v1/chat/completions、/admin/health、/admin/reload)不在此文档内。" +
       "鉴权口径(#77):daemon 启动生成 0600 本地凭据 daemon.secret,同机 CLI/MCP 自动携带;" +
-      "admin 全量读写、普通票仅本人资源、他票资源(foreign)一律 403(查无 404)。" +
+      "admin 档(含受信共享票)全量读写、其余档(含**无身份**)仅本人资源、他票资源(foreign)一律 403(查无 404)。" +
       "准入矩阵(#119 对外控制面):全端点 scope 标注见各 operation 的 x-scope/x-scope-note 与顶层 x-scope-matrix," +
       "两者逐格一致(缺标注=红);对外最小开放集=矩阵中 external=true 的行(chat/建票/人回合/token 自管/usage/执行体任务面/看板面/MCP 工具面),其余为本机 admin 运维面。" +
       "错误码统一表(#119):400=坏入参、401=无票/过期/已撤销、403=scope 不够或越权(含 foreign)、404=不存在(或对该票不可见)," +
@@ -35,8 +35,9 @@ export const OPENAPI_SPEC = {
   servers: [{ url: "http://127.0.0.1:3470", description: "本机 daemon(gw.json 的 port;`cospi daemon` 默认 3470)" }],
   security: [{ bearerAuth: [] }],
   // ---- #119 准入矩阵(权威):cells full=✓全量 / self=✓仅本人 / deny=✗;与各 operation 的 x-scope 逐格一致 ----
-  // REST 门=rank 闸(modelgw auth rankOfPath:/panel/*=panel 及以上,/admin/reload=仅 admin,其余 /v1/*=chat 及以上;
-  // worker 票仅任务面白名单 /v1/exec/* 与模型端点)+ 路由二道闸(admin 门 isAdminPrincipal / 票主闸 ticketOwnerGate)。
+  // REST 门=rank 闸(档位表在 @cospi/core 的 access.ts:ACCESS_FACES + rankOfPath — /panel/*=panel 及以上,
+  // /admin/reload=仅 admin,其余 /v1/*=chat 及以上;worker 票仅任务面白名单 WORKER_FACES)+ 路由二道闸
+  // (管理档门 isAdmin / 票主闸 ticketOwnerGate)。二道闸只卡**档位**,不再把「没带票面」当成全量。
   "x-scope-matrix": {
     legend: {
       full: "✓ 全量(含他人资源,或该口无他人资源维度)",
@@ -127,23 +128,30 @@ export const OPENAPI_SPEC = {
       {
         capability: "看板只读面(/panel/*,本人裁剪)",
         external: true,
-        cells: { admin: "full", panel: "full", chat: "self", worker: "deny" },
-        ops: ["GET /panel/state", "GET /panel/audit", "GET /panel/report", "GET /panel/drift", "GET /panel/history", "GET /panel/events", "GET /panel/tree"],
-        note: "panel=只读观察=全量读;chat=仅本人票(归档补丁全文面归 full);/panel/events 的 SSE live 流另需 panel/admin(chat 403),?since= JSON 游标页按 principal 收窄",
+        cells: { admin: "full", panel: "self", chat: "self", worker: "deny" },
+        ops: ["GET /panel/state", "GET /panel/audit", "GET /panel/report", "GET /panel/history", "GET /panel/events", "GET /panel/tree", "GET /panel/decisions", "GET /panel/trace"],
+        note: "只有管理档(admin 档 ∪ 受信共享票)拿全量;panel/chat 等其余档一律按 user 收敛到本人(归档补丁全文面归管理档)。/panel/events 的 SSE live 流另需管理档,?since= JSON 游标页按 principal 收窄",
+      },
+      {
+        capability: "漂移视图(/panel/drift,无属主维度)",
+        external: true,
+        cells: { admin: "full", chat: "deny", worker: "deny" },
+        ops: ["GET /panel/drift"],
+        note: "漂移快照无 per-user 属主维度,不能按 user 收窄 ⇒ 整面对非管理档关闭(403)",
       },
       {
         capability: "注册盘点(/panel/registry,配置面)",
         external: true,
-        cells: { admin: "full", panel: "full", chat: "deny", worker: "deny" },
+        cells: { admin: "full", chat: "deny", worker: "deny" },
         ops: ["GET /panel/registry"],
-        note: "配置聚合面归 full(panel/admin/legacy);chat/worker 403",
+        note: "配置聚合面归管理档;其余档 403(无 user 维度可收窄)",
       },
       {
         capability: "问一问(/panel/ask,分析建票并当轮执行)",
         external: true,
         cells: { admin: "full", panel: "deny", chat: "self", worker: "deny" },
         ops: ["POST /panel/ask"],
-        note: "panel(只读观察)/worker(任务面)不派单=403;结论按提问者可见面裁剪(越权诉求=结构化拒绝)",
+        note: "派单要已验证身份:匿名 403;panel(只读观察)/worker(任务面)档也不派单=403;结论按提问者可见面裁剪(越权诉求=结构化拒绝)",
       },
       {
         capability: "面板 env 残影读(/panel/env GET)",
@@ -169,9 +177,9 @@ export const OPENAPI_SPEC = {
       {
         capability: "面板技能市场浏览(/panel/skills/market GET)",
         external: true,
-        cells: { admin: "full", panel: "full", chat: "deny", worker: "deny" },
+        cells: { admin: "full", chat: "deny", worker: "deny" },
         ops: ["GET /panel/skills/market"],
-        note: "panel/admin 只读浏览面;市场不可达=空 entries+error 解释(不 500)",
+        note: "市场目录面归管理档;其余档 403;市场不可达=空 entries+error 解释(不 500)",
       },
       {
         capability: "技能安装/更新/卸载(/panel/skills POST)",
@@ -1696,7 +1704,7 @@ export const OPENAPI_SPEC = {
     "/v1/plugin/reload": {
       post: {
         "x-scope": "admin",
-        "x-scope-note": "开发期口(P0-2 止血:二道闸=isAdminPrincipal,仅 admin/legacy;rank≥chat 的普通带票 403)",
+        "x-scope-note": "开发期口(P0-2 止血:二道闸=管理档门 isAdmin,仅 admin/legacy;rank≥chat 的普通带票 403)",
         summary: "单插件热重载(开发期)",
         description: "issue#68:开发期单插件热重载口;daemon 侧回调由装配点注入,路由只做鉴权转发。name 缺失 400;重载面未接线 400。",
         requestBody: { required: true, content: { "application/json": { schema: { type: "object", required: ["name"], properties: { name: { type: "string" } } } } } },
@@ -1754,10 +1762,10 @@ export const OPENAPI_SPEC = {
     },
     "/panel/state": {
       get: {
-        "x-scope": "admin|panel|chat:self",
-        "x-scope-note": "panel=只读观察=全量读;chat=仅本人数据(buildState 裁剪);?ticket= 详情视角",
+        "x-scope": "admin|panel:self|chat:self",
+        "x-scope-note": "全量读只归管理档(admin 档 ∪ 受信共享票);panel/chat 等其余档=仅本人数据(buildState 裁剪);?ticket= 详情视角",
         summary: "面板状态快照(JSON)",
-        description: "#77 权限分级:admin/panel/legacy=全量读;chat=仅本人。?ticket= 指定票详情视角。",
+        description: "#77 权限分级:管理档(admin 档 ∪ 受信共享票)=全量读;其余档(含无身份)=仅本人。?ticket= 指定票详情视角。",
         parameters: [{ name: "ticket", in: "query", description: "票 id(可选,详情视角)", schema: { type: "string" } }],
         responses: {
           "200": { description: "PanelState 快照(按 principal 出数据)", content: { "application/json": { schema: { type: "object" } } } },
@@ -1769,8 +1777,8 @@ export const OPENAPI_SPEC = {
     },
     "/panel/events": {
       get: {
-        "x-scope": "admin|panel|chat:self",
-        "x-scope-note": "SSE live 流需 panel/admin(chat 403);?since= JSON 游标页按 principal 收窄(chat 仅本人票事件)",
+        "x-scope": "admin|panel:self|chat:self",
+        "x-scope-note": "SSE live 流只归管理档(其余档 403);?since= JSON 游标页按 principal 收窄(非管理档只回本人票事件)",
         summary: "面板实时事件流(SSE)+ JSON 游标页",
         description:
           "text/event-stream 实时事件尾流(EventSource;cookie 换票见 /v1/auth)。#77:live 流仅 panel/admin/legacy(全量);chat 级 403。" +
@@ -1811,8 +1819,8 @@ export const OPENAPI_SPEC = {
     },
     "/panel/audit": {
       get: {
-        "x-scope": "admin|panel|chat:self",
-        "x-scope-note": "chat=仅本人票(他票 403);admin/legacy 全量",
+        "x-scope": "admin|panel:self|chat:self",
+        "x-scope-note": "非管理档=仅本人票(他票 403);admin/legacy 全量",
         summary: "审计包导出(一票全记录)",
         description: "auditBundle 按 ticket:<id> 收口(assignment/trigger 一并),禁混无关事件。#77:admin/legacy 全量;普通票仅本人票,他票 403。",
         parameters: [
@@ -1835,8 +1843,8 @@ export const OPENAPI_SPEC = {
     },
     "/panel/trace": {
       get: {
-        "x-scope": "admin|panel|chat:self",
-        "x-scope-note": "权限面与 /panel/audit 完全同口径:chat/降权=仅本人票(他票 403);admin/panel/legacy 全量",
+        "x-scope": "admin|panel:self|chat:self",
+        "x-scope-note": "权限面与 /panel/audit 完全同口径:非管理档=仅本人票(他票 403);admin/legacy 全量",
         summary: "面板全链 trace(只读;与 /v1/admin/trace 同形制)",
         description:
           "issue#236:{ticket, chain} 与 /v1/admin/trace 同形制;assignment 节点带 trace 数组(逐工具轨迹,不截 20:limit=每派遣条数上限,1..1024 clamp,缺省 1024)。" +
@@ -1856,8 +1864,8 @@ export const OPENAPI_SPEC = {
     },
     "/panel/tree": {
       get: {
-        "x-scope": "admin|panel|chat:self",
-        "x-scope-note": "权限面与 /panel/audit 完全同口径:chat/降权=仅本人票(他票 403);admin/panel/legacy 全量",
+        "x-scope": "admin|panel:self|chat:self",
+        "x-scope-note": "权限面与 /panel/audit 完全同口径:非管理档=仅本人票(他票 403);admin/legacy 全量",
         summary: "面板票树(父子链,只读)",
         description:
           "issue#241:{ticket, root, depth, members[], truncated} — 沿 ticket.parent_id 取锚点票所在的整棵父子链(含根与锚点自身)。" +
@@ -1875,8 +1883,8 @@ export const OPENAPI_SPEC = {
     },
     "/panel/decisions": {
       get: {
-        "x-scope": "admin|panel|chat:self",
-        "x-scope-note": "非 full 只回放本人票的决策(§33.6:subject 直指他人票 403;其余含无 subject/trigger:/actionRef: 不外漏)",
+        "x-scope": "admin|panel:self|chat:self",
+        "x-scope-note": "非管理档只回放本人票的决策(§33.6:subject 直指他人票 403;其余含无 subject/trigger:/actionRef: 不外漏)",
         summary: "决策点回放(库内 decision_log ∪ 归档 JSONL)",
         description:
           "issue#236:Engine.decisionReplay 只读回放——库内 decision_log 窗口 ∪ archive/decision_log/ 归档 JSONL(坏档行当空集),按 point/subject 过滤 + since 时间下限," +
@@ -1931,8 +1939,8 @@ export const OPENAPI_SPEC = {
     },
     "/panel/report": {
       get: {
-        "x-scope": "admin|panel|chat:self",
-        "x-scope-note": "chat=仅本人票(他票 403、查无 404);admin 全量",
+        "x-scope": "admin|panel:self|chat:self",
+        "x-scope-note": "非管理档=仅本人票(他票 403、查无 404);管理档全量",
         summary: "终态报告文本(只读)",
         description: "#77:admin 全量、普通票仅本人、foreign 403;查无票 → 404 {error}。",
         parameters: [{ name: "ticket", in: "query", required: true, description: "票 id", schema: { type: "string" } }],
@@ -1956,10 +1964,10 @@ export const OPENAPI_SPEC = {
     },
     "/panel/drift": {
       get: {
-        "x-scope": "admin|panel|chat:self",
-        "x-scope-note": "chat=仅本人票(他票 403、查无 404);admin 全量",
+        "x-scope": "admin",
+        "x-scope-note": "漂移快照无 per-user 属主维度 ⇒ 整面只归管理档(其余档 403);查无票 404",
         summary: "漂移视图(只读)",
-        description: "#77:admin 全量、普通票仅本人、foreign 403;查无票 → 404 {error}。",
+        description: "#77:漂移快照无属主维度 ⇒ 整面归管理档,其余档 403;查无票 → 404 {error}。",
         parameters: [{ name: "ticket", in: "query", required: true, description: "票 id", schema: { type: "string" } }],
         responses: {
           "200": {
@@ -2048,8 +2056,8 @@ export const OPENAPI_SPEC = {
     },
     "/panel/skills/market": {
       get: {
-        "x-scope": "admin|panel",
-        "x-scope-note": "panel/admin 只读浏览面;chat/worker 403",
+        "x-scope": "admin",
+        "x-scope-note": "管理档专属只读浏览面;panel/chat/worker 403",
         summary: "技能市场浏览(搜索/分类过滤 + installed/updatable 比对)",
         description: "issue#150:从在册市场源拉 skills.json(优先级 COSPI_SKILLS_URL > 在册源 > 官方默认),按 search/category 过滤,并与本地 skills.lock.json 比对出 installed/updatable;拉取失败回空 entries + error 解释(不是 500)。",
         parameters: [
@@ -2168,13 +2176,13 @@ export const OPENAPI_SPEC = {
     },
     "/panel/history": {
       get: {
-        "x-scope": "admin|panel|chat:self",
-        "x-scope-note": "chat 检索限本人票;归档补丁全文面归 full(chat 403);归档查无 404",
+        "x-scope": "admin|panel:self|chat:self",
+        "x-scope-note": "非管理档检索限本人票;归档补丁全文面归管理档(其余档 403);归档查无 404",
         summary: "终态回溯检索(库内票行 ∪ GC 归档)",
         description:
           "issue#84 §6:按票 id 子串/时间窗/状态检索历史(库内票行 + GC 归档,只读聚合)。" +
-          "?archive=<id> 切归档补丁全文模式(自校验读回)。#77:admin/panel/legacy 全量;普通票检索只出本人票(§33.6)," +
-          "归档全文面归 full(普通票 403);归档查无 404 {error}。",
+          "?archive=<id> 切归档补丁全文模式(自校验读回)。#77:管理档全量;其余档(含无身份)检索只出本人票(§33.6)," +
+          "归档全文面归管理档(其余档 403);归档查无 404 {error}。",
         parameters: [
           { name: "ticket", in: "query", description: "票 id 子串匹配", schema: { type: "string" } },
           { name: "stage", in: "query", description: "按状态过滤", schema: { type: "string" } },
@@ -2226,11 +2234,12 @@ export const OPENAPI_SPEC = {
     },
     "/panel/registry": {
       get: {
-        "x-scope": "admin|panel",
+        "x-scope": "admin",
+        "x-scope-note": "配置聚合面归管理档;panel/chat/worker 403",
         summary: "注册盘点(cron/trigger/hook/channel)",
         description:
           "issue#84 §7:四类注册面只读聚合——cron(plugin_cron 持久面 + hook schedule)、trigger(trigger_queue 按来源×类型聚合)," +
-          "hook(HOOK.md 声明 + 插件 events 权限)、channel(插件 channel 权限)。#77:配置面归 full(admin/panel/legacy);普通票 403。",
+          "hook(HOOK.md 声明 + 插件 events 权限)、channel(插件 channel 权限)。#77:配置面归管理档(admin/legacy);其余档 403。",
         responses: {
           "200": {
             description: "{cron[],triggers[],hooks[],channels[]}",

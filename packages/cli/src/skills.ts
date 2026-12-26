@@ -2,7 +2,7 @@
 // (read≠use:只读可读不可用);每票物化最小视图(worker 不再指向全局技能目录),override 路径同走 resolver。
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { categoryOf, loadResources, type Resource, type ResourceResolver } from "@cospi/core";
+import { categoryOf, loadResources, SCOPE_RANK, type Resource, type ResourceResolver } from "@cospi/core";
 
 function loadSkills(stateDir: string): Resource[] {
   try {
@@ -29,7 +29,7 @@ export function skillsInventory(stateDir: string, person: string | null, resolve
 export type SkillScope = "admin" | "panel" | "chat" | "worker";
 
 const SKILL_SCOPE_WORDS: Record<string, true> = { admin: true, panel: true, chat: true, worker: true };
-const SKILL_SCOPE_RANK: Record<SkillScope, number> = { worker: 0, panel: 1, chat: 2, admin: 3 };
+// 档位阶梯取自 @cospi/core 的 SCOPE_RANK(与鉴权闸同一把尺;SkillScope 与 AccessRank 同词表)。
 
 export interface SkillEntry {
   /** frontmatter name;缺省=资源 id(skills/ 下相对路径去扩展名)。 */
@@ -78,7 +78,7 @@ export function listSkillEntries(
 ): SkillEntry[] {
   return loadSkills(stateDir)
     .map(toSkillEntry)
-    .filter((e) => (e.scope === null || SKILL_SCOPE_RANK[callerScope] >= SKILL_SCOPE_RANK[e.scope]) && resolver.can(person, `skill:${e.id}`, level));
+    .filter((e) => (e.scope === null || SCOPE_RANK[callerScope] >= SCOPE_RANK[e.scope]) && resolver.can(person, `skill:${e.id}`, level));
 }
 
 /** issue#150:面板授权面按技能名找 grant 键(`skill:<id>`,id = skills/ 下相对路径去 .md;与 listSkillEntries 同一套 id)。未装上=undefined。 */

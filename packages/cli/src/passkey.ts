@@ -7,7 +7,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
-import { principalOf, type Engine } from "@cospi/core";
+import { isAdmin, type Engine } from "@cospi/core";
 import { issueToken } from "./tokens.ts";
 
 export const PASSKEY_RP_ID = "localhost";
@@ -149,11 +149,6 @@ function takeChallenge(response: unknown, kind: Pending["kind"], origin: string)
 function originAllowed(req: IncomingMessage, expected: string): boolean {
   const o = req.headers.origin;
   return o === undefined || o === expected;
-}
-
-function isAdmin(req: IncomingMessage): boolean {
-  const p = principalOf(req);
-  return p !== undefined && (p.scope === "admin" || p.legacy === true);
 }
 
 /** 入口:命中 passkey 端点返回 true(已接管),否则 false。 */

@@ -1,6 +1,6 @@
 // issue#74 Web 标准鉴权闸:Request/Response(零 node:http)——Node 侧由 server.ts 薄包装接线。
 import { createHash, timingSafeEqual } from "node:crypto";
-import { principalOf, setPrincipal, type Principal } from "@cospi/core";
+import { pathAllowed, principalOf, setPrincipal, type Principal } from "@cospi/core";
 import { verifyJwt, type OAuthConfig } from "./oauth.ts";
 
 /** principals.json 的票面:`{ "<token>": { user, scope?, hard_cny?, soft_cny? } }`。传函数=热改不重启。 */
@@ -24,27 +24,6 @@ export interface AuthGate {
   required: boolean;
   /** Web 标准闸:返回 Response=当场拒(401/403/换 cookie);null=放行(principal 已挂 req)。 */
   check(req: Request, url: URL): Promise<Response | null>;
-}
-
-// worker(执行体工作票面)只到任务面:模型端点 + /v1/exec/*(poll/claim/heartbeat/report)——
-// /v1/admin、插件、配置写口、派单一律拒(即使票面在场);panel/chat/admin 的面不变。
-const SCOPE_RANK = { worker: 0, panel: 1, chat: 2, admin: 3 } as const;
-
-/** worker 票面可达的任务面(白名单,fail-closed:不列=拒)。落票整改两处补口:/mcp-proxy/(P0-1:此前真 daemon 里 worker 侧 MCP 必 403)
- *  与 /v1/tickets(worker 受控落票口,替代读 daemon.secret 的提权歪路)。 */
-function workerAllowed(path: string): boolean {
-  return path === "/v1/chat/completions" || path === "/v1/models" || path.startsWith("/v1/exec/") || path.startsWith("/mcp-proxy/") || path === "/v1/tickets";
-}
-
-/** 配置重载口:改的是**运行中**的网关配置(别名/上游/密钥),改坏一次全体 worker 立刻断线。
- *  与 /admin/health 不同——health 只读且零数据,重载是写口,不给 chat/worker 级票面。 */
-const ADMIN_ONLY = ["/admin/reload"];
-
-/** health/auth/面板 HTML 已在 server 层豁免到这里;其余按 scope 等级卡(worker 走白名单)。 */
-function rankOfPath(path: string): number {
-  if (path === "/panel" || path.startsWith("/panel/")) return 1;
-  if (ADMIN_ONLY.some((p) => path === p || path.startsWith(p + "/"))) return 3; // 只有 admin 级票面够得着
-  return 2; // 其余(模型端点/submit/chat/wiki/插件路由)至少 chat 级
 }
 
 /**
@@ -141,7 +120,7 @@ export function makeAuthGate(
       if (!p) {
         return json(401, { error: "unauthorized", hint: "Authorization: Bearer <token> 或先 POST /v1/auth 换 cookie" });
       }
-      if (p.scope === "worker" ? !workerAllowed(url.pathname) : SCOPE_RANK[p.scope] < rankOfPath(url.pathname)) {
+      if (!pathAllowed(p, url.pathname)) {
         return json(403, { error: `scope "${p.scope}" cannot access this surface` });
       }
       setPrincipal(req, p);

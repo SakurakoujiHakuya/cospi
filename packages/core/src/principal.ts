@@ -16,7 +16,11 @@ export interface Principal {
   legacy?: boolean;
   /** issue#31 归因随绑定:worker 票面绑定的可信任务上下文(assignment id)——预算主体从它派生,自报 header 换不了账。 */
   assignment?: string;
-  /** 访问面用途:panel=可看;chat=可对话/派单;admin=可改配置;worker=执行体工作票面(只到任务面:模型调用+poll/claim/heartbeat/report) */
+  /**
+   * 访问面用途:panel=只读观察(看板只到**本人**数据);chat=可对话/派单;admin=可改配置与身份管理;
+   * worker=执行体工作票面(只到任务面:模型调用+poll/claim/heartbeat/report)。
+   * 判定式不在这里写——见 `access.ts`(「能不能碰某个面」与「能看多少」两条轴各答一次)。
+   */
   scope: "panel" | "chat" | "admin" | "worker";
 }
 

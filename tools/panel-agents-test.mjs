@@ -87,8 +87,9 @@ async function call(path, { method = "GET", body, principal } = {}) {
   await res.done;
   return { status: res.statusCode, json: () => JSON.parse(Buffer.concat(res.chunks).toString("utf8")) };
 }
-async function panelCall(path) {
+async function panelCall(path, principal) {
   const req = mockReq();
+  if (principal) setPrincipal(req, principal);
   const res = mockRes();
   panel(req, res, new URL(path, "http://t.local"));
   await res.done;
@@ -128,13 +129,15 @@ health("processor:ag-idle", new Date().toISOString()); // 新鲜露面、无租�
   const st = buildState(engine);
   assert.ok(Array.isArray(st.agents) && st.agents.some((a) => a.id === "ag-work"), "buildState 出口带 agents(full 主体)");
   assert.equal(buildState(engine, undefined, [], { user: "alice", full: false }).agents, undefined, "非 full 主体不带管理面");
-  // /panel/state 真链(open 模式=full)
-  const r = await panelCall("/panel/state");
+  // /panel/state 真链:名册面只归管理档(非管理档=无面,与 buildState 直调同口径)
+  const r = await panelCall("/panel/state", { user: "root", scope: "admin" });
   assert.equal(r.status, 200, "/panel/state 可达");
   const triage = Object.fromEntries((r.json().agents ?? []).map((a) => [a.id, a.triage]));
   assert.equal(triage["ag-work"], "working", "/panel/state 三态:working");
   assert.equal(triage["ag-stuck"], "stuck", "/panel/state 三态:stuck");
   assert.equal(triage["ag-idle"], "idle", "/panel/state 三态:idle");
+  const rAnon = await panelCall("/panel/state");
+  assert.equal(rAnon.json().agents, undefined, "无身份不带名册面(无身份 ≠ 全量)");
   console.log("① 三态投影 + buildState/panel/state 出口: OK");
 }
 

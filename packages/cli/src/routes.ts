@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
+import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
@@ -386,13 +386,12 @@ function codeTried(code: string): void {
 
 /** 已验证具名票 → 票面 user(自报作废);legacy 共享票 / 无票 → undefined(自报是否采信见 selfReportTrusted)。 */
 function verifiedUser(req: IncomingMessage): string | undefined {
-  const p = principalOf(req);
-  return p && !p.legacy ? p.user : undefined;
+  return isSharedTicket(req) ? undefined : principalOf(req)?.user;
 }
 
 /** 受信内部面:仅 legacy 共享票(daemon.secret/COSPI_TOKEN=CLI/渠道 adapter)。只采信 user 归因/identity 映射,**不采信自报 person**(#157)。 */
 function selfReportTrusted(req: IncomingMessage): boolean {
-  return principalOf(req)?.legacy === true;
+  return isSharedTicket(req);
 }
 
 /** 票面 person 声明(issue#157 方案 B:自报「未绑定」也不得 cross-人——person 只认票面/verified):
@@ -404,14 +403,12 @@ function claimedPerson(req: IncomingMessage, raw: Record<string, unknown>): stri
   return u !== undefined && v === u ? u : undefined;
 }
 
-/** 查看视角(?person=):admin/legacy 可收窄到该人;具名非 admin 票夹回本人票面;无票不采信(issue#157)。 */
+/** 查看视角(?person=):管理档(admin/legacy)可收窄到该人;其余票面夹回本人票面;无票=匿名主体(issue#157)。 */
 function viewerPerson(req: IncomingMessage, url: URL): string | undefined {
   const q = url.searchParams.get("person");
   if (!q) return undefined;
-  const p = principalOf(req);
-  if (!p) return undefined;
-  if (!p.legacy && p.scope !== "admin") return p.user;
-  return q;
+  const scope = viewScopeOf(req);
+  return scope.full ? q : scope.user;
 }
 
 /**
@@ -438,19 +435,13 @@ const SENSITIVE_WRITE_PORTS: Record<string, { scope: "admin" | "owner"; resource
   "/v1/tokens/requests": { scope: "owner", resource: "token 申请状态(仅申请人本人或 admin;全票仅发放时回一次)" },
   // 落票整改 P0-2 止血:插件热重载=代码与工具注入面,此前任何带票请求可打;现收 admin/legacy(闸在 handler 内)。
   "/v1/plugin/reload": { scope: "admin", resource: "插件热重载(仅 admin/legacy)" },
-  // 落票整改:worker 受控落票口(worker 白名单放行,票面归属强制;与 modelgw workerAllowed 同步)。
+  // 落票整改:worker 受控落票口(worker 白名单放行,票面归属强制;白名单真源=@cospi/core 的 WORKER_FACES)。
   "/v1/tickets": { scope: "owner", resource: "worker 派生票(归属=票面绑定;幂等键=<assignment>:<sha256(text) 前16位>)" },
 };
 
-/** admin/legacy(受信内部面)判定;具名票一律不算。 */
-function isAdminPrincipal(req: IncomingMessage): boolean {
-  const p = principalOf(req);
-  return !!p && (p.legacy === true || p.scope === "admin");
-}
-
-/** issue#18 票据归属闸:admin/legacy 或票主(user/person 相符)才可动人回合;他票 403、查无 404——零副作用。 */
+/** issue#18 票据归属闸:管理档或票主(user/person 相符)才可动人回合;他票 403、查无 404——零副作用。 */
 function ticketOwnerGate(engine: Engine, req: IncomingMessage, ticketId: string): { ok: true } | { ok: false; status: 403 | 404; error: string } {
-  if (isAdminPrincipal(req)) return { ok: true };
+  if (isAdmin(req)) return { ok: true };
   const t = engine.getTicket(ticketId);
   if (!t) return { ok: false, status: 404, error: "no such ticket (for this principal)" };
   const caller = verifiedUser(req);
@@ -731,7 +722,7 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
   const tool = WEB_MCP_TOOLS.find((t) => t.name === name);
   if (!tool) return webMcpErr(404, `unknown tool: ${name}`);
   const p = principalOf(req);
-  const admin = isAdminPrincipal(req);
+  const admin = isAdmin(req);
   const subject = verifiedUser(req) ?? p?.user ?? "local";
   const str = (k: string): string | undefined => (typeof args[k] === "string" && args[k] !== "" ? (args[k] as string) : undefined);
   const argInt = (k: string, def: number, min: number, max: number): number => {
@@ -756,7 +747,7 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
     } catch {
       /* 无资源目录:grant 判不到资源 → fail-closed */
     }
-    return { person: p && !p.legacy ? p.user : null, scope: (p?.scope ?? "chat") as SkillScope, resolver: new ResourceResolver(grants) };
+    return { person: isSharedTicket(req) ? null : (p?.user ?? null), scope: (p?.scope ?? "chat") as SkillScope, resolver: new ResourceResolver(grants) };
   };
 
   switch (name) {
@@ -942,7 +933,7 @@ function webMcpToolCall(engine: Engine, req: IncomingMessage, drift: DriftGuard 
     case "wiki_search": {
       const q = str("query");
       if (!q) return webMcpErr(400, "query required");
-      const wall = !!p && (p.legacy === true || p.scope === "admin");
+      const wall = isAdmin(req);
       const hits = engine.wiki.search(q, {
         repo: str("repo"),
         source: str("source"),
@@ -999,7 +990,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const name = typeof body.name === "string" ? body.name : "";
     if (!pluginReloader) { sendJson(res, 400, { error: "reload 面未接线(daemon bug)" }); return true; }
     // 落票整改 P0-2:插件热重载收口 admin/legacy(与面板写面同款纪律)——带票不等于有权,重载=注入面。
-    if (!isAdminPrincipal(req)) { sendJson(res, 403, { error: `plugin reload denied: ${SENSITIVE_WRITE_PORTS["/v1/plugin/reload"]?.resource}` }); return true; }
+    if (!isAdmin(req)) { sendJson(res, 403, { error: `plugin reload denied: ${SENSITIVE_WRITE_PORTS["/v1/plugin/reload"]?.resource}` }); return true; }
     if (!name) { sendJson(res, 400, { error: "缺 name" }); return true; }
     const ok = await pluginReloader(name).catch((e: unknown) => { sendJson(res, 500, { error: String(e instanceof Error ? e.message : e).slice(0, 160) }); return null; });
     if (ok !== null) sendJson(res, 200, { ok });
@@ -1014,17 +1005,20 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       /* 空体按 default 处理 */
     }
     const ckey = typeof cbody.session === "string" && cbody.session ? cbody.session : "default";
-    // #155 洞①:取消面按主体收窄——admin/legacy(受信内部面)可按会话串清场;其余票面只掐得动自己的在途回合,
-    // 打别人的串=403(与 #77 分权口径同形:聚合面 admin/legacy 全量,普通票仅本人)。
-    const cp = principalOf(req);
-    const own = cp && (cp.scope === "admin" || cp.legacy === true) ? undefined : verifiedUser(req);
+    // #155 洞①:取消面按主体收窄——只有管理档(admin 档 ∪ 受信共享票)可按会话串清场;其余票面只掐得动自己的在途回合。
+    // **没带票面 = 没有身份**,同样 403:会话串是可猜的 `<adapter>:<target>` 串,放行匿名=任意够得着端口的对等体都能掐掉别人的回合。
+    if (!isPrincipal(req)) {
+      sendJson(res, 403, { error: `cancel denied: ${ckey} requires a verified principal (#155)` });
+      return true;
+    }
+    const own = isAdmin(req) ? undefined : verifiedUser(req);
     const hits = [...chatAborts.entries()].filter(([k]) => {
       const i = k.indexOf("::");
       return (i < 0 ? k === ckey : k.slice(0, i) === ckey) && (own === undefined || (i >= 0 && k.slice(i + 2) === own));
     });
     if (own !== undefined && hits.length === 0) {
       // 别人的在途回合=查无,不给「掐掉了」的确认;留痕可审计(#155 反例 2)。
-      engine.recordEvent({ source: "channel", kind: "chat.cancel", key: ckey, text: `chat 会话取消被拒(跨人/无在途):${ckey}(caller=${cp?.user ?? "anonymous"})` });
+      engine.recordEvent({ source: "channel", kind: "chat.cancel", key: ckey, text: `chat 会话取消被拒(跨人/无在途):${ckey}(caller=${own})` });
       sendJson(res, 403, { error: `cancel denied: ${ckey} has no in-flight turn of this principal (#155)` });
       return true;
     }
@@ -1268,9 +1262,9 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     return true;
   }
   if (req.method === "POST" && url.pathname === "/v1/admin/identity") {
-    // 身份管理=admin/legacy 专属(chat/降权票连认领码都发不了)。
+    // 身份管理=管理档专属(admin 档 ∪ 受信共享票;chat/降权票连认领码都发不了)。
     const p = principalOf(req);
-    if (!(p && (p.scope === "admin" || p.legacy))) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "identity admin requires admin scope" });
       return true;
     }
@@ -1298,8 +1292,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     if (op === "bind") {
       // P0-3 所有权:具名票只许绑本人(person 与票面不符 → 403 + identity.bind_forbidden 留痕);admin/legacy 例外。
       const r = engine.claimBind(str(raw.code), str(raw.person), {
-        caller: p && !p.legacy ? p.user : undefined,
-        admin: !!p && (p.legacy || p.scope === "admin"),
+        caller: isSharedTicket(req) ? undefined : (p?.user ?? undefined),
+        admin: isAdmin(req),
       });
       sendJson(res, r.ok ? 200 : r.forbidden ? 403 : 400, r);
       return true;
@@ -1328,7 +1322,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
     const source = str(raw.source) ?? "manual";
-    if (source !== "manual" && !isAdminPrincipal(req)) {
+    if (source !== "manual" && !isAdmin(req)) {
       sendJson(res, 403, { error: `trigger source denied: ${SENSITIVE_WRITE_PORTS["/v1/trigger"]?.resource}` });
       return true;
     }
@@ -1425,13 +1419,10 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/usage") {
-    // chat scope 只见本人;admin/legacy 可看全量或指定 user;?person= 收窄到该人(admin/legacy 也照收口)。
-    const p = principalOf(req);
-    let user = verifiedUser(req);
-    if (p && (p.scope === "admin" || p.legacy)) {
-      const q = url.searchParams.get("user");
-      if (q) user = q;
-    }
+    // 只读聚合面按档位收窄:只有管理档(admin 档 ∪ 受信共享票)看得到全量,并可 ?user= 指名;
+    // 其余档(含**无身份**)一律夹回本人——「没带票面」不再等于「看全量」。?person= 同样只收窄不放宽。
+    const usageScope = viewScopeOf(req);
+    let user = isAdmin(req) ? (url.searchParams.get("user") ?? undefined) : usageScope.user;
     const person = viewerPerson(req, url);
     if (person) user = person;
     sendJson(res, 200, { rows: engine.usageSummary(user ?? undefined) });
@@ -1574,7 +1565,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     // issue#18 敏感写口:admin/legacy 或页主(workspaces/<caller>/ 本人页)才可改 ACL;他人页/_shared/普通仓=403 零副作用。
     const repo = target.slice(0, slash);
     const pagePath = target.slice(slash + 1);
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       const caller = verifiedUser(req);
       const own = caller !== undefined && repo === "workspaces" && pagePath.startsWith(`${caller}/`);
       if (!own) {
@@ -1592,8 +1583,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       sendJson(res, 200, { rows: engine.envList() });
       return true;
     }
-    const envP = principalOf(req);
-    if (!envP || (envP.scope !== "admin" && envP.legacy !== true)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "admin scope required" });
       return true;
     }
@@ -1637,8 +1627,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       return true;
     }
     if (req.method === "POST") {
-      const p = principalOf(req);
-      if (!p || (p.scope !== "admin" && p.legacy !== true)) {
+      if (!isAdmin(req)) {
         sendJson(res, 403, { error: "admin scope required" });
         return true;
       }
@@ -1721,23 +1710,22 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
 
   if (req.method === "GET" && url.pathname === "/v1/admin/tickets") {
     const stage = url.searchParams.get("stage") ?? undefined;
-    const tp = principalOf(req);
-    const own = tp && tp.scope !== "admin" && tp.legacy !== true;
+    const scope = viewScopeOf(req);
     const person = viewerPerson(req, url);
     const rows: TicketRow[] = engine.listTickets(stage).filter((t) =>
       (person === undefined || t.person === person || t.visibility === "public") &&
-      (!own || t.user === tp!.user || t.person === tp!.user));
+      (scope.full || t.user === scope.user || t.person === scope.user));
     sendJson(res, 200, { tickets: rows });
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/admin/ticket") {
-    const tp = principalOf(req);
+    const scope = viewScopeOf(req);
     const person = viewerPerson(req, url);
     const show = engine.ticketShow(url.searchParams.get("id") ?? "");
     const t = show.ticket;
     const visible = !!t &&
       (person === undefined || t.person === person || t.visibility === "public") &&
-      (!tp || tp.scope === "admin" || tp.legacy === true || t.user === tp.user || t.person === tp.user);
+      (scope.full || t.user === scope.user || t.person === scope.user);
     if (!visible) {
       sendJson(res, 404, { error: "no such ticket (for this principal)" });
       return true;
@@ -1757,8 +1745,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
   // 不可见/不存在/越界一律 404 同形(no such skill (for this principal));清单带 dirHash 式 sha256(接收端本地重算比对)。
   if (req.method === "GET" && (url.pathname === "/v1/skills" || url.pathname.startsWith("/v1/skills/"))) {
     const p = principalOf(req);
-    const person = p && !p.legacy ? p.user : null;
-    const callerScope = (p?.scope ?? "chat") as SkillScope;
+    const person = isSharedTicket(req) ? null : (p?.user ?? null);
+    const callerScope = (p?.scope ?? "worker") as SkillScope;
     const grants = new Grants(engine.db);
     try {
       grants.syncCatalog(loadResources(engine.stateDir).all);
@@ -1822,7 +1810,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const wp = principalOf(req);
     // ?person= 即收窄(含 admin/legacy):门面每请求带人,不再全量漏私有页。
     const person = viewerPerson(req, url);
-    const wall = person === undefined && !!wp && (wp.scope === "admin" || wp.legacy === true);
+    const wall = person === undefined && isAdmin(req);
     const repo = url.searchParams.get("repo") ?? undefined;
     const src = url.searchParams.get("source") ?? undefined;
     sendJson(res, 200, { query: q, hits: engine.wiki.search(q, { repo, limit: Number(url.searchParams.get("limit") ?? "20"), person: person ?? wp?.user, all: wall, source: src }) });
@@ -1831,7 +1819,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
   if (req.method === "GET" && url.pathname === "/v1/wiki/tree") {
     const wp = principalOf(req);
     const person = viewerPerson(req, url);
-    const wall = person === undefined && !!wp && (wp.scope === "admin" || wp.legacy === true);
+    const wall = person === undefined && isAdmin(req);
     sendJson(res, 200, { repos: engine.wiki.tree({ person: person ?? wp?.user, all: wall }) });
     return true;
   }
@@ -1841,7 +1829,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const wp = principalOf(req);
     // 与 search/tree 同闸(?person= 收窄):清单收窄了正文照给=泄漏原样在。
     const person = viewerPerson(req, url);
-    const wall = person === undefined && !!wp && (wp.scope === "admin" || wp.legacy === true);
+    const wall = person === undefined && isAdmin(req);
     if (!engine.wiki.viewable(repo, path, person ?? wp?.user, wall)) {
       sendJson(res, 403, { error: "acl: page not viewable by this principal" });
       return true;
@@ -1911,7 +1899,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
 
     // issue#112 受邀邀请(owner 面板生成):admin 专属;认领码=claim_code 语义(一次性+10 分钟,重发废旧)。
     if (url.pathname === "/v1/admin/invites") {
-      if (!isAdminPrincipal(req)) {
+      if (!isAdmin(req)) {
         sendJson(res, 403, { error: "邀请管理仅 admin" });
         return true;
       }
@@ -1943,7 +1931,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     if (url.pathname === "/v1/admin/tokens") {
       // issue#77 凭据即身份:发新/轮换/作废票面(principals.json;admin 专属,fail-closed)。单写者=daemon 命令面,
       // 离线走 cospi token 的锁直写同语义;动作一律入 domain_events(token.issued|rotated|revoked)可审计。
-      if (!isAdminPrincipal(req)) {
+      if (!isAdmin(req)) {
         sendJson(res, 403, { error: "token 管理仅 admin(凭据即身份:admin token=管理员)" });
         return true;
       }
@@ -1998,7 +1986,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       return true;
     }
     const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
-    const admin = isAdminPrincipal(req);
+    const admin = isAdmin(req);
     const caller = verifiedUser(req);
     const { store, close } = workspace();
     try {
@@ -2069,7 +2057,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       sendJson(res, 405, { error: "POST required" });
       return true;
     }
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: `grant write denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/grants"]?.resource}` });
       return true;
     }
@@ -2145,7 +2133,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     }
     const { store, close } = workspace();
     try {
-      const admin = isAdminPrincipal(req);
+      const admin = isAdmin(req);
       const person = viewerPerson(req, url) ?? verifiedUser(req);
       const rows = [...store.pending(), ...store.stuck()].filter((r) => admin || person === undefined || r.person_id === person);
       sendJson(res, 200, { rows });
@@ -2160,7 +2148,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       sendJson(res, 405, { error: "method not allowed" });
       return true;
     }
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "ignored-files denied: admin/legacy required" });
       return true;
     }
@@ -2168,7 +2156,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     return true;
   }
   if (req.method === "GET" && (url.pathname === "/v1/admin/ignored-files/tail" || url.pathname === "/v1/admin/ignored-files/download")) {
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "ignored-files denied: admin/legacy required" });
       return true;
     }
@@ -2235,7 +2223,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       return true;
     }
     // admin 门与 ignored-files 同口径(#77:admin 全量,普通票/foreign 一律 403)。
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "logs tail denied: admin/legacy required" });
       return true;
     }
@@ -2253,7 +2241,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     return true;
   }
   if (req.method === "POST" && url.pathname === "/v1/admin/ignored-files/clean") {
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: `ignored-files clean denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/ignored-files/clean"]?.resource}` });
       return true;
     }
@@ -2289,7 +2277,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
   if (req.method === "POST" && url.pathname === "/v1/admin/agents/lifecycle") {
     // issue#117 子 agent 管理面:生命周期写口(启停/退役;retire=摘牌+活跃租约释放+存量票迁移)。
     // 敏感写口显式声明 + admin/legacy 门(#18 同口径);动作白名单校验后转 engine,回包 { ok, error?, migrated? }。
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: `agents lifecycle denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/agents/lifecycle"]?.resource}` });
       return true;
     }
@@ -2314,7 +2302,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       sendJson(res, 405, { error: "POST required" });
       return true;
     }
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: `drift op denied: ${SENSITIVE_WRITE_PORTS[url.pathname]?.resource}` });
       return true;
     }
@@ -2337,7 +2325,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
   // 只读聚合(auditBundle 同源 + im_notify/effects 现成行,零新表零引擎改动);admin 门与 ignored-files
   // 同口径(#77:聚合面对降权主体关闭,普通/降权票一律 403);回包统一过 vault.redact 出口脱敏。 ----
   if (req.method === "GET" && url.pathname === "/v1/admin/trace") {
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "trace denied: admin/legacy required" });
       return true;
     }
@@ -2429,7 +2417,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/admin/usage/attrib") {
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "usage attrib denied: admin/legacy required" });
       return true;
     }
@@ -2487,7 +2475,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/admin/effects") {
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "effects denied: admin/legacy required" });
       return true;
     }
@@ -2526,7 +2514,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
   // ---- issue#87 A5:OTLP 出库配置面板化(配置读写 + 三流游标/发送状态可视化) ----
   if (url.pathname === "/v1/admin/otlp/config") {
     if (req.method === "GET") {
-      if (!isAdminPrincipal(req)) {
+      if (!isAdmin(req)) {
         sendJson(res, 403, { error: "otlp config denied: admin/legacy required" });
         return true;
       }
@@ -2535,7 +2523,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     }
     if (req.method === "PUT") {
       // 敏感写口:外送端点=数据出口面,admin/legacy 专属(chat/降权/foreign 一律 403)。
-      if (!isAdminPrincipal(req)) {
+      if (!isAdmin(req)) {
         sendJson(res, 403, { error: `otlp config write denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/otlp/config"]?.resource}` });
         return true;
       }
@@ -2613,7 +2601,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/admin/otlp/status") {
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "otlp status denied: admin/legacy required" });
       return true;
     }
@@ -2647,7 +2635,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
   }
   // ---- issue#87 B1:用量趋势对比(两等长周期,本地自然日界;两本账分列不混算) ----
   if (req.method === "GET" && url.pathname === "/v1/admin/usage/compare") {
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "usage compare denied: admin/legacy required" });
       return true;
     }
@@ -2738,7 +2726,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
   }
   // ---- issue#87 B2:两本账对账视图(settled vs reported_external 逐日分列,差额可见不混算) ----
   if (req.method === "GET" && url.pathname === "/v1/admin/usage/recon") {
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "usage recon denied: admin/legacy required" });
       return true;
     }
@@ -2802,7 +2790,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
   }
   // ---- issue#87 C3:全局搜索(票/事件/日志跨面检索;输入 id/关键词直达对应面) ----
   if (req.method === "GET" && url.pathname === "/v1/admin/search") {
-    if (!isAdminPrincipal(req)) {
+    if (!isAdmin(req)) {
       sendJson(res, 403, { error: "search denied: admin/legacy required" });
       return true;
     }
@@ -2889,7 +2877,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       sendJson(res, 405, { error: "POST required (stateless MCP Streamable HTTP; GET stream removed in 2026-07-28)" });
       return true;
     }
-    if (!principalOf(req)) {
+    if (!isPrincipal(req)) {
       // fail-closed:上游鉴权闸缺席时工具面也不放行匿名(闸在场时匿名先被 401)。
       sendJson(res, 401, { error: "mcp face requires a verified principal" });
       return true;

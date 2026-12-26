@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { APICallError, generateText, streamText, type LanguageModel } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { payloadLeakNames, principalOf, type LedgerRecord, type SecretVault } from "@cospi/core";
+import { payloadLeakNames, isSharedTicket, principalOf, type LedgerRecord, type SecretVault } from "@cospi/core";
 import type { AliasConfig, GwConfig } from "./config.ts";
 import { mapFinishReason, toModelMessages, toOpenAiUsage, toToolChoice, toToolSet, type OpenAiUsageJson } from "./translate.ts";
 
@@ -156,12 +156,12 @@ async function runChat(deps: ChatDeps, bodyBuf: Uint8Array, gwId: string, starte
   // issue#31:worker 票面的预算主体从 token 绑定的可信任务上下文派生(assignment→ticket→归属人),
   // COSPI_ATTR 自报换不了账——header 里的 user/ticket/assignment 一概不采信。
   const principal = principalOf(req);
-  if (principal && !principal.legacy && principal.scope === "worker") {
+  if (principal && !isSharedTicket(req) && principal.scope === "worker") {
     const bound = principal.assignment ? deps.accounteeOf?.(principal.assignment) : undefined;
     attr.user = bound?.user ?? principal.user;
     attr.ticket = bound?.ticket;
     attr.assignment = principal.assignment;
-  } else if (principal && !principal.legacy) {
+  } else if (principal && !isSharedTicket(req)) {
     attr.user = principal.user;
   }
   const aliasKey = typeof body.model === "string" && deps.config.aliases[body.model] ? body.model : deps.config.default_alias;

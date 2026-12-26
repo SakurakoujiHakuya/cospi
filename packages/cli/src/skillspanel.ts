@@ -4,7 +4,7 @@
 //  - 红线(#101 §5):只出键名与设/未设状态,值与残影一概不出;行内设值走 /panel/env(那边 admin 门 + 域事件 + 全打码)。
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { categoryOf, loadResources, principalOf, type Engine, type EnvDeclSource, type Resource, type ResourceResolver } from "@cospi/core";
+import { categoryOf, isAdmin, loadResources, principalOf, type Engine, type EnvDeclSource, type Resource, type ResourceResolver } from "@cospi/core";
 import { listSkillEntries, skillResourceId, type SkillScope } from "./skills.ts";
 import { DEFAULT_SKILLS_URL, fetchSkillFiles, installSkill, loadSkillIndex, parseSkillEnvDecls, readSkillLock, readSkillSources, removeSkill, skillSecurityGates } from "./skillstore.ts";
 import type { PanelMarketView, PanelSkillsProvider, PanelSkillsView, PanelSkillRow } from "@cospi/webview";
@@ -42,9 +42,9 @@ export function makePanelSkills(deps: PanelSkillsDeps): PanelSkillsProvider {
   const list = (engine: Engine, req: object): PanelSkillsView => {
     const stateDir = engine.stateDir;
     const p = principalOf(req);
-    const full = !p || p.scope === "admin" || p.scope === "panel" || p.legacy === true;
-    // #159:清单可见集 = 该 principal 可见集 = .can 结果;词表外票面按最低档 worker 兜底(fail-closed)。
-    const callerScope: SkillScope = full ? "admin" : p!.scope === "chat" ? "chat" : "worker";
+    // #159:清单可见集 = 该 principal 可见集 = .can 结果。档位取**票面档本身**:管理档(admin 档 ∪ 受信
+    // 共享票)算 admin 档,其余按票面档;词表外与**无身份**一律按最低档 worker 兜底(fail-closed)。
+    const callerScope: SkillScope = isAdmin(req) ? "admin" : (p?.scope ?? "worker");
     const visible = listSkillEntries(stateDir, callerScope, p?.user ?? null, deps.resolver, "read");
     const total = loadResources(stateDir).skills.length;
     const lock = readSkillLock(stateDir);

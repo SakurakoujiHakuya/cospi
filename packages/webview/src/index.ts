@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { principalOf, parseEnvKeyName, parseEnvExpiry, envExpired, type Engine, type EnvDeclSource } from "@cospi/core";
+import { isAdmin, principalOf, rankAtLeast, viewScopeOf, parseEnvKeyName, parseEnvExpiry, envExpired, type Engine, type EnvDeclSource } from "@cospi/core";
 import { openEventStream } from "./events.ts";
 import { askQuestion } from "./ask.ts";
 import { archivePreview, buildState, driftSnapshot, envView, eventsAggregate, eventsPage, historyIndex, registryView, traceChain, treeView, type ArchivePreview, type DriftSnapshotView, type EnvView, type EventsAggregate, type EventsPage, type HistoryResult, type PiExtensionView, type RegistryView, type TreeView } from "./state.ts";
@@ -185,20 +185,20 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
 
     if (path === "/panel/env") {
       // issue#101 env 面板面:GET=清单/残影/作用域/必填/过期状态(secret 全打码,值零明文);
-      // POST/DELETE=admin/legacy 写(设置动作入域事件 env.set:操作者+键名,不含值)。
-      const envP = principalOf(req);
+      // POST/DELETE=管理档写(设置动作入域事件 env.set:操作者+键名,不含值)。
       if (req.method === "GET" || req.method === "HEAD") {
         const view: EnvView = envView(engine, opts.skills?.envDecls(engine));
         res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
         res.end(JSON.stringify(view));
         return true;
       }
-      if (!envP || (envP.scope !== "admin" && envP.legacy !== true)) {
+      if (!isAdmin(req)) {
         res.writeHead(403, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "admin scope required(env 写)" }));
         return true;
       }
-      const operator = envP.user;
+      // 走到这里必有已验证身份(isAdmin 已含「有身份」),取票面身份名只为一行审计留痕。
+      const operator = principalOf(req)!.user;
       if (req.method === "POST") {
         void (async () => {
           try {
@@ -263,14 +263,13 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
 
     if (opts.skills !== undefined && (path === "/panel/skills" || path === "/panel/skills/market")) {
       // issue#150 面板「技能」tab:GET /panel/skills=已装清单(按票面 .can 过滤;env 只给键名+设/未设,零明文);
-      // GET /panel/skills/market=市场浏览(full 面);POST /panel/skills=install|update|remove(admin/legacy 写,门同 env 写)。
+      // GET /panel/skills/market=市场浏览(管理档专属的目录面);POST /panel/skills=install|update|remove(写,门同 env 写)。
       const skills = opts.skills;
-      const sp = principalOf(req);
       if (req.method === "GET" || req.method === "HEAD") {
         if (path === "/panel/skills/market") {
-          if (!sp || (sp.scope !== "admin" && sp.scope !== "panel" && sp.legacy !== true)) {
+          if (!isAdmin(req)) {
             res.writeHead(403, { "content-type": "application/json" });
-            res.end(JSON.stringify({ error: "market requires panel/admin scope" }));
+            res.end(JSON.stringify({ error: "market requires the admin tier (admin scope or the trusted shared ticket)" }));
             return true;
           }
           void (async () => {
@@ -300,7 +299,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
         return true;
       }
       if (req.method === "POST" && path === "/panel/skills") {
-        if (!sp || (sp.scope !== "admin" && sp.legacy !== true)) {
+        if (!isAdmin(req)) {
           res.writeHead(403, { "content-type": "application/json" });
           res.end(JSON.stringify({ error: "admin scope required(技能写)" }));
           return true;
@@ -330,14 +329,15 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
 
     if (isAsk) {
       // issue#96 问一问:建票(purpose=analysis,归属提问者)→ 按提问者可见面组装数据面 → 结论回贴票报告。
-      // 派单是写面:panel(只读观察)/worker(任务面)票面不给问,chat/admin/legacy 可问;闸未开(无票面)=local。
-      const p = principalOf(req);
+      // 派单要**已验证身份**(轴一):没带票面就不给发起;档位再低也不叠加档位条件——
+      // 只读观察(panel)与执行体工作(worker)档在闸上就到不了派单档,这里再兜一层。
+      const scope = viewScopeOf(req);
       if (req.method !== "POST") {
         res.writeHead(405, { "content-type": "application/json", allow: "POST" });
         res.end(JSON.stringify({ error: "POST {text} required" }));
         return true;
       }
-      if (p && p.legacy !== true && p.scope !== "chat" && p.scope !== "admin") {
+      if (!rankAtLeast(req, "chat")) {
         res.writeHead(403, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: "当前票面只读/任务面,不能派单问一问;请用 chat/admin 票面发起" }));
         return true;
@@ -368,7 +368,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
           }
           const result = await askQuestion(engine, {
             text,
-            scope: { user: p?.user ?? "local", full: !p || p.scope === "admin" || p.legacy === true },
+            scope,
             gateway: gatewayBase(req),
             credentials: {
               ...(typeof req.headers.authorization === "string" ? { authorization: req.headers.authorization } : {}),
@@ -388,9 +388,10 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     if (req.method !== "GET" && req.method !== "HEAD") return false;
 
     const p = principalOf(req);
-    // panel=只读观察角色=全量读(M8 取齐:观察员看板恒空的矛盾以「panel 视为 full 读」收口);chat/降权=仅本人。
-    const full = !p || p.scope === "admin" || p.scope === "panel" || p.legacy === true;
-    const scope = { user: p?.user ?? "local", full };
+    // 只读数据面按档位收窄(轴二):只有管理档(admin 档 ∪ 受信共享票)拿全量;
+    // 其余一律按 user 收敛到本人——**含无身份**(否则「没带票面」反而比带票面看得多)。
+    const scope = viewScopeOf(req);
+    const full = scope.full;
 
     if (isAudit) {
       // M10 审计包导出:一票全记录(原始行)。json=整包存档;jsonl=一行一记录流式喂 grep/jq
@@ -534,7 +535,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
 
     if (isReport) {
       // issue#84:report 全文(截断预览的查看器数据源)。鉴权与 /panel/audit 同口径:
-      // admin/panel/legacy 全量;普通票仅本人(user/person 对得上),foreign 403(#77)。
+      // 只有管理档全量;其余档(含无身份)仅本人(user/person 对得上),foreign 403(#77)。
       const ticket = url.searchParams.get("ticket");
       if (!ticket) {
         res.writeHead(400, { "content-type": "application/json" });
@@ -572,7 +573,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
 
     if (isDrift) {
       // issue#84:drift 全量 diff(SSE 快照里 truncated 的查看器数据源)。漂移无属主,
-      // 按 #77 foreign 语义收口:admin/panel/legacy 全量;普通票 403。
+      // 按 #77 foreign 语义收口:整面只归管理档,其余档(含无身份)403——没有"本人"可收窄,就不给看。
       const ticket = url.searchParams.get("ticket");
       if (!ticket) {
         res.writeHead(400, { "content-type": "application/json" });
@@ -687,7 +688,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       // issue#84 §7 注册面盘点:cron/trigger/hook/channel 四类只读聚合。配置面归 full(panel/admin/legacy)。
       if (!full) {
         res.writeHead(403, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "registry requires panel/admin scope" }));
+        res.end(JSON.stringify({ error: "registry requires the admin tier (admin scope or the trusted shared ticket)" }));
         return true;
       }
       let view: RegistryView;
@@ -724,13 +725,14 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       try {
         // 回合落票整改(决策 #6):回合票默认从看板排除;?includeChat=1 显式包含(列表与统计同步)。
         const state = buildState(engine, ticket, opts.budgets?.() ?? [], scope, opts.piExtensions?.() ?? [], url.searchParams.get("includeChat") === "1");
-        // issue#77 审批面按 principal 出数据(admin/panel 全量;chat=无面,UI 不渲染同一份 SPA)。
-        if (scope?.full && opts.approvals) state.approvals = opts.approvals();
+        // issue#77 审批面按 principal 出数据(只有管理档拿全量;其余=无面,UI 不渲染同一份 SPA)。
+        if (scope.full && opts.approvals) state.approvals = opts.approvals();
         if (opts.publicUrl) state.public_url = opts.publicUrl;
         // issue#113 #7 当前登录人(名/票面 scope/身份来源):面板页头「我是谁」,越权动作可对账。
+        // `scope` 回显**票面档位本身**(UI 按 =="admin" 决定身份 Tab 渲染),所以无身份不能报 admin。
         state.me = {
-          user: p?.user ?? "local",
-          scope: p?.scope ?? "admin",
+          user: scope.user,
+          scope: p?.scope ?? "anon",
           source: p?.legacy ? "共享票(daemon.secret/COSPI_TOKEN)" : p ? "专属票面" : "开放模式(无鉴权)",
         };
         body = JSON.stringify(state);
@@ -747,7 +749,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     if (path === "/panel/events") {
       if (!full) {
         res.writeHead(403, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: "live event stream requires panel/admin scope" }));
+        res.end(JSON.stringify({ error: "live event stream requires the admin tier (admin scope or the trusted shared ticket)" }));
         return true;
       }
       if (req.headers.accept !== undefined && !req.headers.accept.includes("text/event-stream")) {

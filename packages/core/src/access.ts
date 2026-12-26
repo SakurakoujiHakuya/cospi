@@ -1,0 +1,130 @@
+/**
+ * 身份 / 管理权限判定面(单一真源)。
+ *
+ * 两条互不相干、互不推导的轴:
+ *  1. **有没有身份** = `isPrincipal(req)` —— 进门判定(面板只读面、agent/CLI 调用、渠道登录)。
+ *     只取决于「有没有已验证身份」,**与档位无关**:档再高,没身份也进不来;有身份,进门不再叠档位条件。
+ *  2. **是不是管理档** = `isAdmin(req)` —— 只有管理档(admin 档 ∪ 受信共享票)能看**全量**、
+ *     能操作**身份管理**(增删改 principals / 改 grants·perms)。
+ *
+ * 两轴的乘积才是「这个请求能看多少」= `viewScopeOf(req)`:管理档=全量;其余(含**无身份**)一律按
+ * `user` 收敛到本人 ⇒ 「没带身份」不再等于「看全量」。
+ *
+ * 与 `selfdev.ts` 的 `DENY_PATHS` 同哲学:判定式只在这里写一遍。消费方(面板路由 / daemon 路由 /
+ * 鉴权闸)一律读这里,不在各自文件里再抄一份 `scope === "admin"` / `legacy === true` 字面量比较——
+ * 抄成多份后改代码不回流清单,「谁能访问哪个面」就无处可查。
+ */
+
+import { principalOf, type Principal } from "./principal.ts";
+
+/**
+ * 无已验证身份时的查看主体。与落账口径同源:匿名请求写出的台账行也记 `local`
+ * (见 daemon 路由的 `verifiedUser(req) ?? … ?? "local"`),所以「只看自己」对匿名 = 只看 `local` 的账,
+ * 而不是「看全量」。单人实例里全部账行都归 `local`,因此面板照样可用;多人实例里匿名什么都看不到。
+ */
+export const ANON_USER = "local";
+
+/** 收窄视角:面板/daemon 的只读数据面按它决定「全量」还是「只看本人」。 */
+export interface ViewScope {
+  /**
+   * 本次请求的**身份名**:既用于收窄比较(`full` 时不参与),也用于**归因**——
+   * 面板派单(问一问)建的票、写的台账账行都记这个名字。所以它必须是票面上的真名,
+   * 不能因为「是管理档」就退化成 `local`,否则管理档的账就记到一个不存在的身份上。
+   */
+  user: string;
+  /** true=管理档,看全量;false=按 `user` 收敛到本人。 */
+  full: boolean;
+}
+
+/** 轴一:有没有已验证身份(票面 / 受信共享票)。与档位无关。 */
+export function isPrincipal(req: object): boolean {
+  return principalOf(req) !== undefined;
+}
+
+/**
+ * 受信共享票(`COSPI_TOKEN` / `daemon.secret` 派生的 `legacy` 主钥匙)。
+ *
+ * 它是**机器/命令面**票,不是某个人的票:① 算管理档(见 `isAdmin`);② 唯一允许**自报归因**的形态
+ * (具名票的归因一律以票面 `user` 为准,自报 header 不采信)。两件事都只问「是不是共享票」,不问档位。
+ */
+export function isSharedTicket(req: object): boolean {
+  return principalOf(req)?.legacy === true;
+}
+
+/** 轴二:是不是管理档 = admin 档 ∪ 受信共享票。全量读与身份管理写的唯一门。 */
+export function isAdmin(req: object): boolean {
+  const p = principalOf(req);
+  return p !== undefined && (p.legacy === true || p.scope === "admin");
+}
+
+/**
+ * 两轴乘积 = 这个请求能看多少。只读数据面(票 / 事件 / 审计 / 投递账 / 趋势)一律按它收窄:
+ * 管理档=全量;其余(含**无身份**)只看 `user` 等于本人的行。
+ */
+export function viewScopeOf(req: object): ViewScope {
+  const p = principalOf(req);
+  return { user: p?.user ?? ANON_USER, full: isAdmin(req) };
+}
+
+// ------------------------------------------------------------------
+// 访问面档位表(轴一的执法面:一条路径要哪一档)
+// ------------------------------------------------------------------
+
+/** 访问面档位词表(与 `Principal.scope` 同词表;数字档,低=窄)。 */
+export type AccessRank = "worker" | "panel" | "chat" | "admin";
+
+/** 四档的数字档。 */
+export const SCOPE_RANK: Record<AccessRank, number> = { worker: 0, panel: 1, chat: 2, admin: 3 };
+
+/**
+ * 单张访问面档位表:路径前缀 → 最低档。**表外 = `chat`**(默认档,fail-closed)。
+ *
+ * 新增一条管理/只读路由时只改这一处:不写进表 = 要 chat 级(不会漏成"默认谁都能碰"),
+ * 写 `[x, "admin"]` = 只有管理档够得着。面板只读面(`/panel*`)给 `panel` 档——面板数据面再按
+ * `viewScopeOf` 收窄,所以 panel 档拿到的是**本人**的面板数据,不是全量。
+ */
+export const ACCESS_FACES: readonly (readonly [prefix: string, rank: AccessRank])[] = [
+  ["/panel", "panel"],
+  // 配置重载口:改的是**运行中**的网关配置(别名/上游/密钥),改坏一次全体执行体立刻断线。
+  // 与 /admin/health 不同——health 只读且零数据,重载是写口,不给 chat/worker 级票面。
+  ["/admin/reload", "admin"],
+];
+
+/**
+ * 执行体工作票面(`worker`)可达的任务面白名单(不列 = 拒)。
+ *
+ * `worker` 不参与档位比较:它是执行体的工作票,不是"看板的眼睛",因此走白名单而不是档位阶梯。
+ */
+export const WORKER_FACES: readonly string[] = ["/v1/chat/completions", "/v1/models", "/v1/exec/", "/mcp-proxy/", "/v1/tickets"];
+
+/** 路径边界匹配:`/panel` 命中 `/panel` 与 `/panel/x`,不命中 `/panelx`。 */
+function faceHit(path: string, prefix: string): boolean {
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+/** 一条路径的最低档(表外=chat)。判定「谁能碰这条路径」只问这一处。 */
+export function rankOfPath(path: string): AccessRank {
+  for (const [prefix, rank] of ACCESS_FACES) if (faceHit(path, prefix)) return rank;
+  return "chat";
+}
+
+/** 执行体工作票面可达的任务面(白名单)。 */
+export function workerAllowed(path: string): boolean {
+  return WORKER_FACES.some((prefix) => path === prefix || path.startsWith(prefix));
+}
+
+/** 一张票面能不能碰这条路径:`worker` 走白名单(不列=拒),其余比档位阶梯。 */
+export function pathAllowed(p: Principal, path: string): boolean {
+  return p.scope === "worker" ? workerAllowed(path) : SCOPE_RANK[p.scope] >= SCOPE_RANK[rankOfPath(path)];
+}
+
+/**
+ * 请求级档位判定:有没有身份 ∧ 档 ≥ `min`。
+ *
+ * **无身份一律 false**(fail-closed):档位在轴一上没有值,「没带身份」不再被当成「最高档兜底」。
+ */
+export function rankAtLeast(req: object, min: AccessRank): boolean {
+  const p = principalOf(req);
+  return p !== undefined && SCOPE_RANK[p.scope] >= SCOPE_RANK[min];
+}
+
