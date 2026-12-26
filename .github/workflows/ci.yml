@@ -87,6 +87,8 @@ jobs:
         run: node tools/gc-mem-test.mjs
       - name: audit export + budget trend
         run: node tools/audit-test.mjs
+      - name: "identity/admin two-axis gate (anon != full read, non-admin sees self only, admin tier sees all, identity-admin writes 403)"
+        run: node tools/access-test.mjs
       - name: quota + principals (verified attribution, hard 429, soft once/day, scope)
         run: node tools/quota-test.mjs
       - name: evolution flow (four hard gates / once-key MR / channel reply isolation)
@@ -242,6 +244,8 @@ jobs:
         run: node tools/openapi-test.mjs
       - name: "面板 UX(#84/#85/#88:术语双向覆盖/查看器六接线/日志游标/终态回溯/注册盘点/焦点区)"
         run: node tools/panel-ux-test.mjs
+      - name: "投递账只读面(#236:fixture 直插 report_artifact/im_notify/effects → /panel/audit → 投递账装配;空库空数组/满库非空/跨 user 403+404 零泄漏/600→500 clamp)"
+        run: node tools/deliver-test.mjs
       - name: "面板实测 bug(#91-#95:卡壳分类/切票重拉/全表计数/降级渲染/日界口径)"
         run: node tools/panel-bugs-test.mjs
       - name: "channel 契约收口(#86:turn 错误态/toolTrace 结构化/worker-report 并卡/reload 单例压测)"

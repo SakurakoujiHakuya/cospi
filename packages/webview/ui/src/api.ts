@@ -369,6 +369,75 @@ export function auditTextUrl(ticket: string): string {
   return `/panel/audit?ticket=${encodeURIComponent(ticket)}&format=jsonl`;
 }
 
+// ---------- 投递账(产物投递账,只读渲染层;数据源 = /panel/audit,auditBundle 同源) ----------
+
+/** 投递账一行 = 一条投递记录(产物 → 目标):一条产物投了哪些目标、哪些没投、投了几次,在此分列可辨。 */
+export interface DeliverRow {
+  /** 产物引用(asset key) */
+  artifact: string;
+  /** 投递目标("" = 不指向具体目标) */
+  target: string;
+  /** 哪个派遣投的("" = 票级关联,不经派遣) */
+  assignment: string;
+  /** deliver_report 队列态(pending/running/done/failed);null = 无投递效果(没投) */
+  effect: string | null;
+  /** 投递尝试次数(>1 = 重投) */
+  attempts: number;
+  /** im 出站回执:sent = 已发,claim = 占位(在途),none = 无回执 */
+  notify: "sent" | "claim" | "none";
+  /** 投递状态:delivered = 已投,inflight = 在途,failed = 投递失败,none = 未投 */
+  state: "delivered" | "inflight" | "failed" | "none";
+}
+
+/** /panel/audit?format=json 回包里投递账要用的三类行(镜像 Engine.auditBundle;缺类 = 空集,不当错误)。
+ *  各型 ≤500 条由服务端 clamp(面板 5 秒轮询 + 429 限流 ⇒ 每请求全表扫的读面带份数上限,与 /panel/audit 的 events.slice(0,500) 同口径)。 */
+export interface AuditBundleView {
+  artifact_links?: { assignment_id: string; artifact_ref: string; target: string; ticket_id: string }[];
+  im_notify?: { ticket_id: string; assignment_id: string; sent_ts: string | null; claim_ts: string | null }[];
+  effects?: { kind: string; payload: string; status: string; attempts: number; once_key: string | null }[];
+}
+
+/** 投递账装配(纯函数,可测):产物关联行 × deliver_report 队列行 × im 回执 → 一行一投递记录。
+ *  归属:effects 只看 kind=deliver_report(launch_worker 等不是投递回执);队列行按 payload.assignmentId 与关联行对齐,
+ *  payload 坏 JSON/缺键时退回 once_key `deliver:<ticket>:<assignment>` 两段键反查(与 effects.once_key 幂等键同形,不混 actionRef: 词表)。
+ *  状态:回执 sent_ts 在 或 队列行 done ⇒ 已投;failed ⇒ 失败;其余有行 ⇒ 在途;无行无回执 ⇒ 未投。 */
+export function buildDeliverRows(b: AuditBundleView): DeliverRow[] {
+  const links = b.artifact_links ?? [];
+  const notifies = b.im_notify ?? [];
+  const effects = (b.effects ?? []).filter((e) => e.kind === "deliver_report");
+  const effectFor = (ticketId: string, asg: string) =>
+    effects.find((e) => {
+      let payload: unknown = null;
+      try {
+        payload = JSON.parse(e.payload);
+      } catch { /* 坏 payload = 不猜 */ }
+      if (payload && typeof payload === "object" && "assignmentId" in payload) return payload.assignmentId === asg;
+      return e.once_key === `deliver:${ticketId}:${asg}`;
+    }) ?? null;
+  return links.map((l) => {
+    const ef = l.assignment_id ? effectFor(l.ticket_id, l.assignment_id) : null;
+    const nt = notifies.find((n) => n.assignment_id === l.assignment_id) ?? null;
+    const state: DeliverRow["state"] = nt?.sent_ts || ef?.status === "done" ? "delivered" : ef?.status === "failed" ? "failed" : ef || nt ? "inflight" : "none";
+    return {
+      artifact: l.artifact_ref,
+      target: l.target,
+      assignment: l.assignment_id,
+      effect: ef?.status ?? null,
+      attempts: ef?.attempts ?? 0,
+      notify: !nt ? "none" : nt.sent_ts ? "sent" : "claim",
+      state,
+    };
+  });
+}
+
+/** 投递账取数口(GET /panel/audit?ticket=&format=json):点开票详情时拉一次,不在 5 秒轮询里(与 fetchTree 同形,避开 429 退让与全表扫)。 */
+export async function fetchDeliver(ticket: string): Promise<DeliverRow[]> {
+  const r = await fetch(`/panel/audit?ticket=${encodeURIComponent(ticket)}&format=json`);
+  if (r.status === 401) throw new UnauthorizedError();
+  if (!r.ok) throw new Error(`panel/audit ${r.status}`);
+  return buildDeliverRows((await r.json()) as AuditBundleView);
+}
+
 /** issue#84:report 全文线格式(GET /panel/report 契约 {ticket,text};查无票 404 {error})。 */
 export interface ReportText {
   ticket: string;

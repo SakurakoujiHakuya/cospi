@@ -2,6 +2,7 @@ import * as React from "react";
 import { type AgentRow,
 type AskResult,
 type BudgetRow,
+type DeliverRow,
 type DetailLoader,
 type EnvEntryView,
 type EnvView,
@@ -32,6 +33,7 @@ auditUrl,
 cleanIgnored,
 createDetailLoader,
 downloadIgnored,
+fetchDeliver,
 driftScan,
 filterBoardTickets,
 buildFileTree,
@@ -1054,6 +1056,80 @@ function PluginsPanel({ onShowRegistry }: { onShowRegistry: (plugin: string) => 
           </Table>
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+/** 投递状态词面(与 api.ts DeliverRow.state 同源;「未投」= 无投递效果,「在途」= 队列行未收口,×N>1 = 重复投递)。 */
+const DELIVER_STATE_LABEL: Record<DeliverRow["state"], string> = {
+  delivered: "已投",
+  inflight: "在途",
+  failed: "投递失败",
+  none: "未投",
+};
+
+/** issue#236「投递账」分节:一条产物投了哪些目标、哪些没投、投了几次,一行一投递记录(×N=尝试次数,>1 即重投)。
+ * 数据源 = /panel/audit?format=json(与 auditBundle 同源;三类行各 ≤500 条服务端 clamp)。点开票详情时拉一次,不在 5 秒轮询里。 */
+function DeliverLedger({ ticket }: { ticket: string }) {
+  const [rows, setRows] = React.useState<DeliverRow[] | null>(null);
+  const [msg, setMsg] = React.useState("");
+  React.useEffect(() => {
+    let alive = true;
+    setRows(null);
+    setMsg("");
+    fetchDeliver(ticket).then(
+      (r) => {
+        if (alive) setRows(r);
+      },
+      (e: Error) => {
+        if (alive) {
+          setRows([]);
+          setMsg(e.message);
+        }
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [ticket]);
+  if (rows === null) return <div className="text-xs text-muted-foreground">投递账加载中…</div>;
+  if (msg) return <div className="text-xs text-destructive">投递账读取失败:{msg}</div>;
+  if (!rows.length) return <div className="text-xs text-muted-foreground">无投递记录:本票没有产物关联,或产物未指向投递目标。</div>;
+  const n = (s: DeliverRow["state"]) => rows.filter((r) => r.state === s).length;
+  return (
+    <div className="grid gap-2">
+      <p className="text-xs text-muted-foreground">
+        {rows.length} 条投递:已投 {n("delivered")} · 未投 {n("none")} · 在途 {n("inflight")}
+        {rows.some((r) => r.attempts > 1) ? ` · 重复投递 ${rows.filter((r) => r.attempts > 1).length}(×N=尝试次数)` : ""}
+      </p>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>产物</TableHead>
+            <TableHead>目标</TableHead>
+            <TableHead>投递</TableHead>
+            <TableHead className="text-right">im 回执</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.slice(0, 20).map((r, i) => (
+            <TableRow key={`${r.artifact}|${r.target}|${i}`}>
+              <TableCell className="max-w-56 truncate font-mono text-xs" title={r.assignment ? `派遣 ${r.assignment}` : "票级关联(无派遣)"}>
+                {r.artifact}
+              </TableCell>
+              <TableCell className="shrink-0 text-xs">{r.target || "(无具体目标)"}</TableCell>
+              <TableCell className="shrink-0">
+                <Badge variant={r.state === "delivered" ? "outline" : r.state === "failed" ? "destructive" : "secondary"}>
+                  {DELIVER_STATE_LABEL[r.state]}
+                  {r.attempts > 1 ? ` ×${r.attempts}` : ""}
+                </Badge>
+              </TableCell>
+              <TableCell className="shrink-0 text-right text-xs">{r.notify === "sent" ? "已发" : r.notify === "claim" ? "占位(在途)" : "无回执"}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      {rows.length > 20 ? <p className="text-xs text-muted-foreground">仅显示前 20 行(共 {rows.length} 行);全量见「审计行」或导出审计包。</p> : null}
     </div>
   );
 }
@@ -2709,6 +2785,16 @@ export function App() {
                       全文受 <Term id="visibility" /> 约束:群聊且非 public 只发状态摘要,全文留面板与私聊。
                     </span>
                   </div>
+                </div>
+                <Separator />
+                <div>
+                  <h3 className="mb-2 text-sm font-medium">
+                    <Term id="deliver" />(产物 → 目标 → 回执)
+                  </h3>
+                  <p className="mb-2 text-xs text-muted-foreground">
+                    一行一投递记录:<Term id="once-key" /> deliver:&lt;ticket&gt;:&lt;assignment&gt; 每派遣排队一行,×N=尝试次数(&gt;1 即重复投递);无队列行且无回执=没投。什么时候看:想知道报告的产物投到哪了、有没有重复投。
+                  </p>
+                  <DeliverLedger ticket={dt.ticket?.id ?? ""} />
                 </div>
                                 <Separator />
                                 <div>
