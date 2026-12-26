@@ -45,7 +45,7 @@ export {
 } from "./resolver.ts";
 // issue#87 A7②:daemon 运行日志流可插拔出库(LogSink 契约 + fan-out 管线:统一脱敏/失败退避/丢弃计数)
 export { LogSinkHub, type LogSink, type LogSinkHubOptions, type SinkStats } from "./logsink.ts";
-export { resolveSecrets, hasInlineSecrets, isSensitivePath, isSensitiveFileName, isTemplateConfigPath, findSecretText, redactSecrets, payloadLeaks, SecretVault, TEMPLATE_CONFIG_NAMES, type RedactResult } from "./secrets.ts";
+export { resolveSecrets, hasInlineSecrets, isSensitivePath, isSensitiveFileName, isTemplateConfigPath, findSecretText, redactSecrets, payloadLeaks, payloadLeakNames, SecretVault, TEMPLATE_CONFIG_NAMES, type RedactResult } from "./secrets.ts";
 
 // issue#101 插件 env 声明与 scope 管理(键形/引用解析/过期判定/清单聚合纯函数面;值照旧零明文出口)
 export { ENV_NAME_RE, SECRET_ENV_HINT, ENV_EXPIRING_LEAD_MS, envExpired, envKeyFor, envDeclKey, envDeclKeys, parseEnvKeyName, envSpaceOf, envRefName, envKeysFor, envDeclsOf, envGet, envDeclIssues, parseEnvExpiry, envEntries } from "./envdecl.ts";

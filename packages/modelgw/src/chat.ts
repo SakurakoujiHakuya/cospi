@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { APICallError, generateText, streamText, type LanguageModel } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { payloadLeaks, principalOf, type LedgerRecord, type SecretVault } from "@cospi/core";
+import { payloadLeakNames, principalOf, type LedgerRecord, type SecretVault } from "@cospi/core";
 import type { AliasConfig, GwConfig } from "./config.ts";
 import { mapFinishReason, toModelMessages, toOpenAiUsage, toToolChoice, toToolSet, type OpenAiUsageJson } from "./translate.ts";
 
@@ -249,9 +249,10 @@ async function completeChat(deps: ChatDeps, body: Record<string, unknown>, alias
   const includeUsage = (body.stream_options as Record<string, unknown> | undefined)?.include_usage === true;
 
   // 发往上游前扫一遍:载荷里夹着已知凭据=拒发(错误串不含原文)。
-  if (deps.vault && payloadLeaks(deps.vault, body)) {
+  const leaks = deps.vault ? payloadLeakNames(deps.vault, body) : [];
+  if (leaks.length > 0) {
     deps.recordLedger({ ...baseLedger(alias, attr, gwId, started, alias.model), status: "redacted" });
-    return sendError(400, "request payload contains a known credential (redacted at the gateway)");
+    return sendError(400, `request payload contains a known credential (redacted at the gateway): ${leaks.join(",")}`);
   }
 
   // 客户端断开(换页/取消)=中止上游:Request.signal 由装配侧接线(Node 包装层把 socket close 接到它)。

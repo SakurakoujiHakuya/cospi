@@ -757,21 +757,24 @@ export class Engine implements ActionRefLedger {
    */
   private refreshVault(): void {
     const seen = new Set<string>();
-    const keep = (value: string | undefined): void => {
+    const keep = (value: string | undefined, name = "known-value"): void => {
       if (value === undefined || seen.has(value)) return;
       seen.add(value);
-      this.vault.add(value);
+      this.vault.add(value, name);
     };
     for (const v of this.lastEnvValues) keep(v); // 老值不撤名单:轮换 ≠ 失效
     this.lastEnvValues = seen;
     try {
-      for (const r of this.db.select({ value: schema.envKv.value }).from(schema.envKv).all()) keep(r.value);
+      for (const r of this.db.select({ value: schema.envKv.value }).from(schema.envKv).all()) if (SecretVault.isSecretLike("env_kv", r.value)) keep(r.value, "env_kv");
     } catch {
       /* 表还没建(首次启动/只读探针):名单留空,特征规则仍然生效 */
     }
+    // 键名像凭据 **且** 值也像:COSPI_HOME/PI_WORKDIR 这类路径键收进来 = 每条票必 400(子串匹配误伤)。
     for (const [name, v] of Object.entries(process.env)) {
       if (v === undefined) continue;
-      if (/^(COSPI_|MASTRAP_|PI_)/.test(name) || /_(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)$/.test(name)) keep(v);
+      if (!(/^(COSPI_|MASTRAP_|PI_)/.test(name) || /_(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)$/.test(name))) continue;
+      if (!SecretVault.isSecretLike(name, v)) continue;
+      keep(v, name);
     }
     // 只写在工程 .env 里、没录进 env_kv 的凭据同样要入名单——否则上行闸门看不见它。
     // issue#74:本地 .env 扫描面整体在宿主侧(见 paths.ts createLocalFace);纯域模式不扫盘。

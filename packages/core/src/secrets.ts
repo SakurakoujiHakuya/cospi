@@ -202,10 +202,13 @@ export function redactSecrets(text: string, values?: Iterable<string>): RedactRe
  */
 export class SecretVault {
   private readonly forms = new Set<string>();
+  /** 形式 → 来源标识(键名/掩码,不含明文):只给取证口读,出口闸门据此点名「哪条被扫到」。 */
+  private readonly origin = new Map<string, string>();
 
   /** 清空名单(重算用:轮换后旧值也要重新展开,免得漏掉新值)。 */
   clear(): void {
     this.forms.clear();
+    this.origin.clear();
   }
 
   /**
@@ -221,20 +224,49 @@ export class SecretVault {
     return this.forms.size >= 512;
   }
 
-  /** 登记一个已知凭据值(含其编码派生形式);短于 6 位不参与——必然误伤。 */
-  add(value: string | null | undefined): this {
+  /**
+   * 登记一个已知凭据值(含其编码派生形式);短于 6 位不参与——必然误伤。
+   * `name` 是来源标识(键名/文件路径),只用于取证口点名,永不进任何出口。
+   */
+  add(value: string | null | undefined, name = "known-value"): this {
     if (this.full) return this;
-    if (typeof value === "string" && value.length >= 6) for (const f of secretForms(value)) this.forms.add(f);
+    if (typeof value === "string" && value.length >= 6) {
+      for (const f of secretForms(value)) {
+        this.forms.add(f);
+        if (!this.origin.has(f)) this.origin.set(f, name);
+      }
+    }
     return this;
   }
 
-  /** 从 .env 风格文本收键值(行级解析,不猜 shell 语法)。 */
-  addEnvText(text: string): this {
+  /** 从 .env 风格文本收键值(行级解析,不猜 shell 语法);键名一并入名单当来源标识。 */
+  addEnvText(text: string, where = "env-text"): this {
     for (const line of text.split("\n")) {
-      const m = line.match(/^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*(.+?)\s*$/);
-      if (m) this.add(m[1].replace(/^["']|["']$/g, ""));
+      const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*$/);
+      if (m) this.add(m[2]!.replace(/^["']|["']$/g, ""), `${where}:${m[1]}`);
     }
     return this;
+  }
+
+  /**
+   * 这段值像不像凭据(路径/URL 一律不算)。
+   * 名单是**子串**匹配的:把 `/Users/x/proj` 这类路径收进来,等于让每个「载荷里出现该路径」
+   * 的请求都判成泄漏——worker 的请求体必然带自己的 session 目录,于是每条票必 400。
+   */
+  static isSecretLike(name: string, value: string): boolean {
+    if (/_(SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY)$/i.test(name)) return true;
+    if (value.startsWith("/") || value.startsWith("~/") || /^[A-Za-z]:[\\/]/.test(value)) return false;
+    return !value.includes("://");
+  }
+
+  /**
+   * 取证口:这段载荷里命中了**哪些**已知凭据(只给来源标识,零明文)。
+   * 判定仍走 `known`/`payloadLeaks`;这里只回答「是哪条」,供 400 文案与台账定位用。
+   */
+  hitNames(text: string): string[] {
+    const hits = new Set<string>();
+    for (const [form, name] of this.origin) if (text.includes(form)) hits.add(name);
+    return [...hits];
   }
 
   get size(): number {
@@ -273,4 +305,12 @@ export function payloadLeaks(vault: SecretVault, value: unknown): boolean {
   if (Array.isArray(value)) return value.some((v) => payloadLeaks(vault, v));
   if (value && typeof value === "object") return Object.values(value as Record<string, unknown>).some((v) => payloadLeaks(vault, v));
   return false;
+}
+
+/** 与 `payloadLeaks` 同遍历形状,但返回命中的来源标识(空数组=没命中);只给取证口用。 */
+export function payloadLeakNames(vault: SecretVault, value: unknown): string[] {
+  if (typeof value === "string") return vault.hitNames(value);
+  if (Array.isArray(value)) return [...new Set(value.flatMap((v) => payloadLeakNames(vault, v)))];
+  if (value && typeof value === "object") return [...new Set(Object.values(value as Record<string, unknown>).flatMap((v) => payloadLeakNames(vault, v)))];
+  return [];
 }
