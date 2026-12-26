@@ -440,3 +440,13 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.8.11] - 2026-12-26
+
+### 变更(issues)
+- #239 [design] copilot 会话显示抽象层 + channel 插件落地(修正:CopilotKit = 外部 base 非主仓包;撤销 4 链/2 链/21/20/主名 假想)
+- #235 AG-UI 信封 ④：测试链登记面与依赖锁版纪律（ci.yml ↔ ci-test-manifest · marketplace 盲区）
+- #234 AG-UI 信封 ③：台架与文档口径（l3 台架 · § 假锚点 · 派生数不抄）
+- #233 AG-UI 信封 ②：会话与投递标识层级（sessionKey · docId · turn_ref · once_key）+ 429 与幂等面
+- #232 [design] 会话型幂等/流式/降级标识层级(撤销:4 测试链/2 主链/21 id/20 平台名/AG-UI-compatible 均为假想)
+- #231 [design] AG-UI 信封支持 ①：channel 对接三面契约 + 测试链登记（子包 vs 内置）
