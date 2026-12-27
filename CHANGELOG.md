@@ -471,3 +471,19 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.8.16] - 2026-12-27
+
+### 变更(issues)
+- #250 [fix] 内部消费/探针地址仍写死 127.0.0.1：绑非环回 host 时 CLI 自调与 upgrade 验活全部空转
+- #249 [bug] cospi runner health|list 抛未捕获异常：报错说 plugins.json 缺失，实际存在且执行体照跑
+- #248 [design] 访问面档位三处判定（rankOfPath / workerAllowed / ADMIN_ONLY）收成 1 张表，与 DENY_PATHS 同哲学
+- #247 [design] 单人实例装了多人面：票面自助申请流（self/approval）在 personal/plain 模板里永远空转
+- #246 [design] 凭据源收成 2 个：主钥匙 1 把 + 名单 1 份（现在 4 源里 3 条同义，且「谁能进来」无处可查）
+- #243 [design] 敏感文件清单缺「清单一致性」出口:SENSITIVE_NAME_RES / .gitignore / AGENTS.md 三份副本已漂
+- #242 [bug] 脚手架 .gitignore 与 SENSITIVE_NAME_RES 不同源:引导态/CI 提交面没有密钥硬拦(#42 残留面)
+- #240 [panel] 三格缺位收窄:产物投递账读面 / 票树 / 趋势与耗时两列(由 #238 拆出,#236 #237 随行)
+- #238 [design] 面板 4 缺位:执行体健康租约 / 成本瀑布 / 产物投递账 / 票树
+- #237 [design] tool_history 对外读面 + auditBundle 纳入(调用链第一号前置)
+- #236 [design] 面板:决策回放 + 闸门聚合读面(decision_log HTTP 出口 + 归档回查 + 事件聚合)
+- #204 docs-051 部署后运行冒烟 checklist（跨仓 + 主仓通用 4 列表）
