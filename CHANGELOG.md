@@ -497,3 +497,11 @@
 
 ### 变更(issues)
 - #256 [feature] 委托操作档 perm:op.person:<id>（流转/审批/派单按人开洞，默认关）
+
+## [0.8.19] - 2026-12-27
+
+### 变更(issues)
+- #257 [feature] OIDC RP 客户端：Discovery / PKCE / state+nonce / JWKS / userinfo / refresh
+- #254 [design] 只读面收窄谓词收口为 visibleTo（含 analysis.ts / state.ts 的散写点）
+- #253 [design] 委托读权限项 perm:read.person:<id>：ViewScope 从布尔扩成「本人 ∪ 委托集」
+- #252 [design] 身份与权限设计稿 v3 落仓：docs/auth-identity-design.md + DESIGN §6 增补
