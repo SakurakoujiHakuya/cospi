@@ -487,3 +487,8 @@
 - #237 [design] tool_history 对外读面 + auditBundle 纳入(调用链第一号前置)
 - #236 [design] 面板:决策回放 + 闸门聚合读面(decision_log HTTP 出口 + 归档回查 + 事件聚合)
 - #204 docs-051 部署后运行冒烟 checklist（跨仓 + 主仓通用 4 列表）
+
+## [0.8.17] - 2026-12-27
+
+### 变更(issues)
+ 无关联 issue
