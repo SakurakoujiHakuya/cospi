@@ -505,3 +505,8 @@
 - #254 [design] 只读面收窄谓词收口为 visibleTo（含 analysis.ts / state.ts 的散写点）
 - #253 [design] 委托读权限项 perm:read.person:<id>：ViewScope 从布尔扩成「本人 ∪ 委托集」
 - #252 [design] 身份与权限设计稿 v3 落仓：docs/auth-identity-design.md + DESIGN §6 增补
+
+## [0.8.20] - 2026-12-27
+
+### 变更(issues)
+- #258 [feature] OIDC 登录会话面 + 身份映射（oidc:<issuer> provider、自动建成员、撤销/碰撞 fail-closed）
