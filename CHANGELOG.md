@@ -510,3 +510,8 @@
 
 ### 变更(issues)
 - #258 [feature] OIDC 登录会话面 + 身份映射（oidc:<issuer> provider、自动建成员、撤销/碰撞 fail-closed）
+
+## [0.8.21] - 2026-12-27
+
+### 变更(issues)
+- #259 [feature] 成员管理面：建人 / 改角色 / 列成员 / 绑身份，角色成为单一真源
