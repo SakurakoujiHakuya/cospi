@@ -120,10 +120,22 @@ export function tokenPolicy(stateDir: string): TokenPolicy {
   return o;
 }
 
-/** 申请模式:用户显式配置 > 全局 default > 缺省(admin=自助即发;受邀者=需批)。 */
+/**
+ * 申请模式:用户显式配置 > 全局 default > 缺省。
+ *
+ * 缺省里 `approval` 的前提是**存在第二个角色**可批(#247):名单里只有申请人自己时,没有人可批 ——
+ * 那张 `askHuman` 卡只会由申请人自己点掉(申请档又不得高于自身 ⇒ `canRequestScope` 只放降权/平权,
+ * 连"申请一个自己已有的档"都走得通),三段式「申请→批→发」就退化成自己批自己的空转票。
+ * 所以名单里**只有申请人这 1 个主体**时恒 `self`,与 `cospi token issue` 等价;名单里还有别人就照旧要批。
+ * 显式配了 `config/token-policy.json` 仍照配置走(要多人语义就自己开)。
+ */
 export function requestMode(stateDir: string, user: string, callerScope: TokenScope): "self" | "approval" {
   const pol = tokenPolicy(stateDir);
-  return pol.users?.[user] ?? pol.default ?? (callerScope === "admin" ? "self" : "approval");
+  const configured = pol.users?.[user] ?? pol.default;
+  if (configured !== undefined) return configured;
+  const roster = new Set(Object.values(readPrincipals(stateDir)).map((d) => d.user));
+  if (roster.size === 1 && roster.has(user)) return "self";
+  return callerScope === "admin" ? "self" : "approval";
 }
 
 /** issue#119 申请记录(token_requests.json,与 principals.json 同哲学:文件即状态,每次现读;无密钥,0600 同纪律)。 */

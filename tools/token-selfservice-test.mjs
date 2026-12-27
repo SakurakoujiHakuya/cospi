@@ -4,7 +4,7 @@
 //   ③ TTL 三态:期内正常 / 过期票 401(真故障用例) / owner 撤销即 401;
 //   ④ 需批模式:申请进 Inbox 审批链(role=approval 卡)→批准=发放(仅一次回全票)/拒绝=rejected;
 //   ⑤ 事件与策略:token.requested/token.issued 全留痕;策略=config/token-policy.json(坏文件 fail-closed);
-//      缺省:admin=自助即发,受邀者=需批。
+//      缺省:admin=自助即发,受邀者=需批;名单里只剩申请人自己时恒 self(没人可批 ⇒ 不造空转票,#247)。
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,6 +38,20 @@ mkdirSync(join(state, "config"), { recursive: true });
   writeFileSync(join(state, "config", "token-policy.json"), JSON.stringify({ default: "self", users: { bob: "approval" } }));
   assert.equal(requestMode(state, "carol", "chat"), "self", "全局 default 可配");
   assert.equal(requestMode(state, "bob", "chat"), "approval", "用户级覆盖");
+}
+
+// ⑤ 单人实例(#247):名单里只有申请人自己 ⇒ 没有第二个角色可批,不该造「自己批自己」的空转票
+{
+  const solo = mkdtempSync(join(tmpdir(), "cospi-token-solo-"));
+  mkdirSync(join(solo, "config"), { recursive: true });
+  assert.equal(requestMode(solo, "alice", "chat"), "approval", "空名单 + chat 档调用者 ⇒ 照旧要批(缺省未被单人规则吃掉)");
+  writeFileSync(join(solo, "principals.json"), JSON.stringify({ "t-solo": { user: "wuyiwei", scope: "chat" } }));
+  assert.equal(requestMode(solo, "wuyiwei", "chat"), "self", "名单只有本人 ⇒ self(没有第二个角色可批)");
+  writeFileSync(join(solo, "principals.json"), JSON.stringify({ a: { user: "wuyiwei", scope: "chat" }, b: { user: "bob", scope: "chat" } }));
+  assert.equal(requestMode(solo, "wuyiwei", "chat"), "approval", "名单里还有别人 ⇒ 照旧要批(多人语义不变)");
+  writeFileSync(join(solo, "config", "token-policy.json"), JSON.stringify({ default: "approval" }));
+  assert.equal(requestMode(solo, "wuyiwei", "chat"), "approval", "显式配了策略 ⇒ 照配置走");
+  rmSync(solo, { recursive: true, force: true });
 }
 
 // 票面(测试自备三档调用者;文件即状态,路由 issueToken 同一份)

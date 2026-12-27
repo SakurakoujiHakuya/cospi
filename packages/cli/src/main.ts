@@ -5,7 +5,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { openEngine, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, checkUnignoredSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel, DEFAULT_PLUGIN_PERMISSIONS } from "@cospi/core";
+import { openEngine, ACCESS_FACES, WORKER_FACES, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, checkUnignoredSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel, DEFAULT_PLUGIN_PERMISSIONS } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
@@ -1908,13 +1908,15 @@ async function cmdDoctor(flags: Record<string, string> = {}): Promise<void> {
       const bare = checkUnignoredSecrets(stateDir);
       row("secret-files", bare.length ? `⚠ ${bare.length} 个敏感名状文件未被 .gitignore 覆盖: ${bare.join(", ")}` : "✓ 无敏感名状文件裸奔");
     }
-    // issue#247:票面自助申请流的档位是**算出来的**(读 config/token-policy.json,缺省 admin=self / 其余=approval)。
-    // 单人实例里这条流恒 self ⇒ 与 `cospi token issue` 等价,过去要翻 tokens.ts + routes.ts + templates/kits/*/ 三处才能确认 ⇒ 一行给答案。
+    // issue#247:票面自助申请流的档位是**算出来的**(读 config/token-policy.json,缺省 admin=self / 其余=approval,
+    // 名单只剩 1 个主体时恒 self)。过去要翻 tokens.ts + routes.ts + templates/kits/*/ 三处才能确认缺省是对的 ⇒ 一行给答案。
     {
       const roster = readPrincipals(stateDir);
       const modes = [...new Set(Object.values(roster).map((d) => `${d.user}:${requestMode(stateDir, d.user, d.scope ?? "chat")}`))];
-      row("token 申请", modes.length ? modes.join(" ") : `default:${requestMode(stateDir, "local", "admin")}(名单里没有第二个主体 ⇒ 申请流恒走 self,与 cospi token issue 等价)`);
+      row("token 申请", modes.length ? modes.join(" ") : `default:self(名单里没有第二个主体 ⇒ 无人可批,申请流与 cospi token issue 等价)`);
     }
+    // issue#248:访问面档位表 = 一张表 + 一个函数(access.ts 的 ACCESS_FACES / WORKER_FACES)。表外一律 chat 档。
+    row("access", `worker 白名单 ${WORKER_FACES.join(" ")};档位表 ${ACCESS_FACES.map(([p, r]) => `${p}=${r}`).join(" ")};表外=chat`);
     row("approval", existsSync(join(stateDir, "approval-templates.json")) ? "approval-templates.json ✓" : "未配置(create_approval 会拒单)");
     // issue#107 空槽位降级显式警告:缺判断层(filter_alias)=级联缩短+成本警告,不静默。
     {
