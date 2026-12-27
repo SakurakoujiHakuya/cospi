@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { isAdmin, principalOf, rankAtLeast, viewScopeOf, parseEnvKeyName, parseEnvExpiry, envExpired, type Engine, type EnvDeclSource } from "@cospi/core";
+import { isAdmin, principalOf, rankAtLeast, viewScopeOf, parseEnvKeyName, parseEnvExpiry, envExpired, Grants, type Engine, type EnvDeclSource } from "@cospi/core";
 import { openEventStream } from "./events.ts";
 import { askQuestion } from "./ask.ts";
 import { archivePreview, buildState, driftSnapshot, envView, eventsAggregate, eventsPage, historyIndex, registryView, traceChain, treeView, type ArchivePreview, type DriftSnapshotView, type EnvView, type EventsAggregate, type EventsPage, type HistoryResult, type PiExtensionView, type RegistryView, type TreeView } from "./state.ts";
@@ -331,7 +331,7 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
       // issue#96 问一问:建票(purpose=analysis,归属提问者)→ 按提问者可见面组装数据面 → 结论回贴票报告。
       // 派单要**已验证身份**(轴一):没带票面就不给发起;档位再低也不叠加档位条件——
       // 只读观察(panel)与执行体工作(worker)档在闸上就到不了派单档,这里再兜一层。
-      const scope = viewScopeOf(req);
+      const scope = viewScopeOf(req, new Grants(engine.db));
       if (req.method !== "POST") {
         res.writeHead(405, { "content-type": "application/json", allow: "POST" });
         res.end(JSON.stringify({ error: "POST {text} required" }));
@@ -390,7 +390,9 @@ export function mountPanel(engine: Engine, opts: { budgets?: () => { user: strin
     const p = principalOf(req);
     // 只读数据面按档位收窄(轴二):只有管理档(admin 档 ∪ 受信共享票)拿全量;
     // 其余一律按 user 收敛到本人——**含无身份**(否则「没带票面」反而比带票面看得多)。
-    const scope = viewScopeOf(req);
+    // 唯一的例外:被显式授予跨身份只读权限项(read.all)的非管理档身份。授权面每请求现算,
+    // 所以撤销/过期即时生效(不给「撤了但缓存里还有效」留口子)。
+    const scope = viewScopeOf(req, new Grants(engine.db));
     const full = scope.full;
 
     if (isAudit) {

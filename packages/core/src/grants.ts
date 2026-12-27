@@ -23,6 +23,10 @@ export interface GrantRow {
   resource_id: string;
   level: GrantLevel;
   created_ts: string;
+  /** 过期时刻(ISO 串;null=不过期)。过期行不参与任何判定(过期即收回,不必谁去撤)。 */
+  expires_ts: string | null;
+  /** 授予者(审计口径:「谁给的」);真源文件里叫 `by`。 */
+  granted_by: string | null;
   note: string | null;
 }
 
@@ -36,6 +40,17 @@ const now = (): string => new Date().toISOString();
 
 /** level 序:use 满足 read,read 不满足 use。 */
 const RANK: Record<GrantLevel, number> = { read: 1, use: 2 };
+
+/**
+ * 权限项命名空间(`perm:<名>`)。与扫描资产(skill:/workflow:/mcp:/fn:)分家:
+ * 权限项**声明在代码里、不在扫描面里**,所以它恒不算悬空(同 `*` 通配行的豁免理由)。
+ */
+const PERMISSION_PREFIX = "perm:";
+
+/** 是不是权限项(恒非悬空:`resource_catalog` 里没有它,也不该有)。 */
+function isPermissionResource(resourceId: string): boolean {
+  return resourceId.startsWith(PERMISSION_PREFIX);
+}
 
 /** 组名归一:统一 `@name` 前缀(`eng` ≡ `@eng`),存储与匹配同法。 */
 function normalizeGroup(group: string): string {
@@ -71,6 +86,10 @@ export interface GrantsFileEntry {
   subject: string;
   resource_id: string;
   level: GrantLevel;
+  /** 权限项的过期时刻(ISO 串);缺省=不过期。 */
+  expires?: string;
+  /** 权限项的授予者(操作者身份名)。 */
+  by?: string;
   note?: string;
 }
 
@@ -87,17 +106,22 @@ export function importGrantsText(db: Db, text: string, source: string): number {
   if (!raw || typeof raw !== "object" || !("grants" in raw) || !Array.isArray(raw.grants)) throw new Error(`grants 真源文件坏: ${source}`);
   const file = raw as { version?: unknown; grants: unknown[]; groups?: unknown };
   if (file.version !== 1) throw new Error(`grants 真源版本不识别: ${String(file.version)}`);
-  const grants = new Map<string, { subject: string; resource_id: string; level: GrantLevel; note: string | null }>();
+  const grants = new Map<string, { subject: string; resource_id: string; level: GrantLevel; expires_ts: string | null; granted_by: string | null; note: string | null }>();
   for (const g of file.grants) {
     if (!g || typeof g !== "object") throw new Error(`grants 真源条目坏: ${source}`);
     const e = g as Record<string, unknown>;
     if (typeof e.subject !== "string" || typeof e.resource_id !== "string" || (e.level !== "read" && e.level !== "use")) {
       throw new Error(`grants 真源条目坏: ${JSON.stringify(e).slice(0, 120)}`);
     }
+    // 过期时刻与授予者可缺省(旧真源没有这两段,照旧有效);给了坏值=抛,不猜(fail-closed)。
+    if (e.expires !== undefined && typeof e.expires !== "string") throw new Error(`grants 真源条目坏: ${JSON.stringify(e).slice(0, 120)}`);
+    if (e.by !== undefined && typeof e.by !== "string") throw new Error(`grants 真源条目坏: ${JSON.stringify(e).slice(0, 120)}`);
     grants.set(`${e.subject}\u0000${e.resource_id}`, {
       subject: normalizeSubject(e.subject),
       resource_id: e.resource_id,
       level: e.level,
+      expires_ts: typeof e.expires === "string" ? e.expires : null,
+      granted_by: typeof e.by === "string" ? e.by : null,
       note: typeof e.note === "string" ? e.note : null,
     });
   }
@@ -207,14 +231,22 @@ export class Grants {
 
   // ---------- grant:独立关系记录(不复制资源、不建人) ----------
 
-  /** 同 (subject, resource_id) 只留一条:重发覆盖 level,note 未给则保留。 */
-  grant(subject: string, resourceId: string, level: GrantLevel, note?: string): void {
+  /**
+   * 同 (subject, resource_id) 只留一条:重发覆盖 level/过期/授予者,note 未给则保留。
+   * `opts.expires`=ISO 过期时刻(不给=不过期),`opts.by`=授予者(审计要答得出「谁给的」)。
+   */
+  grant(subject: string, resourceId: string, level: GrantLevel, note?: string, opts: { expires?: string; by?: string } = {}): void {
     const s = normalizeSubject(subject);
     const existing = this.db.select().from(resourceGrant).where(and(eq(resourceGrant.subject, s), eq(resourceGrant.resource_id, resourceId))).get();
     if (existing) {
-      this.db.update(resourceGrant).set({ level, note: note ?? existing.note }).where(eq(resourceGrant.id, existing.id)).run();
+      this.db.update(resourceGrant)
+        .set({ level, note: note ?? existing.note, expires_ts: opts.expires ?? existing.expires_ts, granted_by: opts.by ?? existing.granted_by })
+        .where(eq(resourceGrant.id, existing.id))
+        .run();
     } else {
-      this.db.insert(resourceGrant).values({ subject: s, resource_id: resourceId, level, created_ts: now(), note: note ?? null }).run();
+      this.db.insert(resourceGrant)
+        .values({ subject: s, resource_id: resourceId, level, created_ts: now(), expires_ts: opts.expires ?? null, granted_by: opts.by ?? null, note: note ?? null })
+        .run();
     }
     this.syncTruth(); // issue#21(a) 写穿:真源文件重写(+commit),SQLite 只是派生索引
   }
@@ -230,7 +262,16 @@ export class Grants {
 
   grants(): GrantRow[] {
     return this.db.select().from(resourceGrant).all()
-      .map((r) => ({ id: r.id, subject: r.subject, resource_id: r.resource_id, level: r.level as GrantLevel, created_ts: r.created_ts, note: r.note }));
+      .map((r) => ({
+        id: r.id,
+        subject: r.subject,
+        resource_id: r.resource_id,
+        level: r.level as GrantLevel,
+        created_ts: r.created_ts,
+        expires_ts: r.expires_ts,
+        granted_by: r.granted_by,
+        note: r.note,
+      }));
   }
 
   // ---------- 组:人进组得权限、离组失权限,授权条目不动 ----------
@@ -264,7 +305,7 @@ export class Grants {
 
   /** 检查期解析 subject:person 精确 + `*` + 所在组;identity 无关(grant 键在 person id,认领只是映射)。
    *  资源侧命中 = 精确 resource_id 或 `*` 通配行;null person 只吃 `*` subject(匿名基线)。 */
-  private matching(personId: string | null, resourceId: string): GrantRow[] {
+  private matching(personId: string | null, resourceId: string, at: string = now()): GrantRow[] {
     const groups = personId === null
       ? []
       : this.db.select({ g: personGroup.group_name }).from(personGroup).where(eq(personGroup.person_id, personId)).all()
@@ -273,10 +314,21 @@ export class Grants {
     return this.db.select().from(resourceGrant)
       .where(and(inArray(resourceGrant.resource_id, [resourceId, "*"]), inArray(resourceGrant.subject, subjects)))
       .all()
-      .map((r) => ({ id: r.id, subject: r.subject, resource_id: r.resource_id, level: r.level as GrantLevel, created_ts: r.created_ts, note: r.note }));
+      // 过期行不算持有(过期即收回,不必谁去撤);ISO 串字典序比较,与 env_kv / action_ref 同口径。
+      .filter((r) => r.expires_ts === null || r.expires_ts > at)
+      .map((r) => ({
+        id: r.id,
+        subject: r.subject,
+        resource_id: r.resource_id,
+        level: r.level as GrantLevel,
+        created_ts: r.created_ts,
+        expires_ts: r.expires_ts,
+        granted_by: r.granted_by,
+        note: r.note,
+      }));
   }
 
-  /** 生效档位:null = 无权。不在 catalog(悬空)恒 null——拒绝调用,不静默。 */
+  /** 生效档位:null = 无权。不在 catalog(悬空)恒 null——拒绝调用,不静默。权限项不走这条判定(它走 `holdsPermission`)。 */
   levelFor(personId: string | null, resourceId: string): GrantLevel | null {
     if (!this.resource(resourceId)) return null;
     let best: GrantLevel | null = null;
@@ -293,10 +345,27 @@ export class Grants {
     return l !== null && RANK[l] >= RANK[level];
   }
 
-  /** 悬空 grant:resource_id 已不在 catalog(删资源后的引用完整性)。`*` 通配行恒不悬空。 */
+  /**
+   * 权限项持有判定(跨身份只读这类「能力位」走这里,不走 `allows`)。
+   *
+   * 三条与执行授权不同的口径:① 只认**具名** subject(person:/group: 行),`*` 通配行不算——`*` = 任意主体
+   * (含匿名基线),拿它当跨身份通行证等于把「默认关闭」翻成「默认全开」;② 不吃 `defaultPolicy: "public"`
+   * 的 read 基线(同理);③ 过期行不算(同 `matching`)。权限项不在扫描面里,所以它**不查 catalog**——
+   * 悬空判定是为「被删掉的扫描资产」设的,对一条恒存在的权限项没有意义(见 `dangling()`)。
+   */
+  holdsPermission(subject: string, permissionId: string, at: string = now()): GrantLevel | null {
+    let best: GrantLevel | null = null;
+    for (const g of this.matching(subject, permissionId, at)) {
+      if (g.subject === "*") continue;
+      if (best === null || RANK[g.level] > RANK[best]) best = g.level;
+    }
+    return best;
+  }
+
+  /** 悬空 grant:resource_id 已不在 catalog(删资源后的引用完整性)。`*` 通配行与 `perm:` 权限项恒不悬空(都不在扫描面里)。 */
   dangling(): DanglingGrant[] {
     const ids = new Set(this.db.select({ id: resourceCatalog.id }).from(resourceCatalog).all().map((r) => r.id));
-    return this.grants().filter((g) => g.resource_id !== "*" && !ids.has(g.resource_id)).map(({ subject, resource_id, level }) => ({ subject, resource_id, level }));
+    return this.grants().filter((g) => g.resource_id !== "*" && !isPermissionResource(g.resource_id) && !ids.has(g.resource_id)).map(({ subject, resource_id, level }) => ({ subject, resource_id, level }));
   }
 
   /** 未分配:catalog 里没有被任何 grant 覆盖的资源(有任何 subject 行即算覆盖,含组 / `*`;资源通配 `*` 行盖全部)。 */
@@ -323,7 +392,14 @@ export class Grants {
     if (!this.truth) return;
     const data: GrantsFile = {
       version: 1,
-      grants: this.grants().map(({ subject, resource_id, level, note }) => ({ subject, resource_id, level, ...(note ? { note } : {}) })),
+      grants: this.grants().map(({ subject, resource_id, level, expires_ts, granted_by, note }) => ({
+        subject,
+        resource_id,
+        level,
+        ...(expires_ts ? { expires: expires_ts } : {}),
+        ...(granted_by ? { by: granted_by } : {}),
+        ...(note ? { note } : {}),
+      })),
       groups: this.allMembers().map((m) => ({ person_id: m.person_id, group: m.group_name })),
     };
     writeAtomic(this.truth.path, JSON.stringify(data, null, 2) + "\n");

@@ -196,7 +196,7 @@ export function migrate(db: Db): void {
   CREATE TABLE IF NOT EXISTS resource_grant (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     subject TEXT NOT NULL, resource_id TEXT NOT NULL, level TEXT NOT NULL,
-    created_ts TEXT NOT NULL, note TEXT
+    created_ts TEXT NOT NULL, expires_ts TEXT, granted_by TEXT, note TEXT
   );
   CREATE UNIQUE INDEX IF NOT EXISTS idx_grant_subject_resource ON resource_grant(subject, resource_id);
   CREATE TABLE IF NOT EXISTS person_group (
@@ -250,6 +250,8 @@ export function migrate(db: Db): void {
   "ALTER TABLE assignment ADD COLUMN action_ref TEXT",
   "ALTER TABLE resource_catalog ADD COLUMN state TEXT",
   "ALTER TABLE resource_catalog ADD COLUMN card TEXT",
+  "ALTER TABLE resource_grant ADD COLUMN expires_ts TEXT",
+  "ALTER TABLE resource_grant ADD COLUMN granted_by TEXT",
  ]) {
     try {
       db.$client.exec(alter);

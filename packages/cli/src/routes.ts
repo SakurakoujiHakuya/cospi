@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
+import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, READ_ALL_RESOURCE, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
@@ -403,13 +403,15 @@ function claimedPerson(req: IncomingMessage, raw: Record<string, unknown>): stri
   return u !== undefined && v === u ? u : undefined;
 }
 
-/** 查看视角(?person=):管理档(admin/legacy)可收窄到该人;其余票面夹回本人票面;无票=匿名主体(issue#157)。 */
-function viewerPerson(req: IncomingMessage, url: URL): string | undefined {
+/** 查看视角(?person=):管理档(admin/legacy)或持有跨身份只读权限项的,可收窄到该人;其余票面夹回本人
+ *  票面;无票=匿名主体(issue#157)。`grants` 缺省=不查权限项(只按档位收窄)。 */
+function viewerPerson(req: IncomingMessage, url: URL, grants?: Grants): string | undefined {
   const q = url.searchParams.get("person");
   if (!q) return undefined;
-  const scope = viewScopeOf(req);
+  const scope = viewScopeOf(req, grants);
   return scope.full ? q : scope.user;
 }
+
 
 /**
  * issue#18 敏感写口显式声明:每口写明所需 scope 与资源归属,默认拒绝(闸内路由逐口执法)——
@@ -423,6 +425,8 @@ const SENSITIVE_WRITE_PORTS: Record<string, { scope: "admin" | "owner"; resource
   "/v1/admin/env": { scope: "admin", resource: "env_kv 写" },
   "/v1/admin/plugin": { scope: "admin", resource: "plugins 写" },
   "/v1/admin/grants": { scope: "admin", resource: "grants 授权面写(整表重导真源 + 重建派生索引)" },
+  // 跨身份只读权限项:非管理档既看不到别人的持有情况,也不给自己发跨身份读(自授 = 没有审计)。
+  "/v1/admin/permissions": { scope: "admin", resource: "read.all 跨身份只读权限项(授予/撤销)" },
   "/v1/exec/claim": { scope: "owner", resource: "executor 身份=token 票面(body 自报名与票面不符=伪造 403)" },
   "/v1/admin/ignored-files/clean": { scope: "admin", resource: "被忽略文件清理(仅 cache/、已终态 tmp/、过期日志、孤立无主)" },
   "/v1/admin/drift/scan": { scope: "admin", resource: "工程目录漂移处置(保底/清理/转 MR)" },
@@ -1421,9 +1425,9 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
   if (req.method === "GET" && url.pathname === "/v1/usage") {
     // 只读聚合面按档位收窄:只有管理档(admin 档 ∪ 受信共享票)看得到全量,并可 ?user= 指名;
     // 其余档(含**无身份**)一律夹回本人——「没带票面」不再等于「看全量」。?person= 同样只收窄不放宽。
-    const usageScope = viewScopeOf(req);
-    let user = isAdmin(req) ? (url.searchParams.get("user") ?? undefined) : usageScope.user;
-    const person = viewerPerson(req, url);
+    const usageScope = viewScopeOf(req, new Grants(engine.db));
+    let user = usageScope.full ? (url.searchParams.get("user") ?? undefined) : usageScope.user;
+    const person = viewerPerson(req, url, new Grants(engine.db));
     if (person) user = person;
     sendJson(res, 200, { rows: engine.usageSummary(user ?? undefined) });
     return true;
@@ -1710,8 +1714,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
 
   if (req.method === "GET" && url.pathname === "/v1/admin/tickets") {
     const stage = url.searchParams.get("stage") ?? undefined;
-    const scope = viewScopeOf(req);
-    const person = viewerPerson(req, url);
+    const scope = viewScopeOf(req, new Grants(engine.db));
+    const person = viewerPerson(req, url, new Grants(engine.db));
     const rows: TicketRow[] = engine.listTickets(stage).filter((t) =>
       (person === undefined || t.person === person || t.visibility === "public") &&
       (scope.full || t.user === scope.user || t.person === scope.user));
@@ -1719,8 +1723,8 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     return true;
   }
   if (req.method === "GET" && url.pathname === "/v1/admin/ticket") {
-    const scope = viewScopeOf(req);
-    const person = viewerPerson(req, url);
+    const scope = viewScopeOf(req, new Grants(engine.db));
+    const person = viewerPerson(req, url, new Grants(engine.db));
     const show = engine.ticketShow(url.searchParams.get("id") ?? "");
     const t = show.ticket;
     const visible = !!t &&
@@ -1809,7 +1813,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     }
     const wp = principalOf(req);
     // ?person= 即收窄(含 admin/legacy):门面每请求带人,不再全量漏私有页。
-    const person = viewerPerson(req, url);
+    const person = viewerPerson(req, url, new Grants(engine.db));
     const wall = person === undefined && isAdmin(req);
     const repo = url.searchParams.get("repo") ?? undefined;
     const src = url.searchParams.get("source") ?? undefined;
@@ -1818,7 +1822,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
   }
   if (req.method === "GET" && url.pathname === "/v1/wiki/tree") {
     const wp = principalOf(req);
-    const person = viewerPerson(req, url);
+    const person = viewerPerson(req, url, new Grants(engine.db));
     const wall = person === undefined && isAdmin(req);
     sendJson(res, 200, { repos: engine.wiki.tree({ person: person ?? wp?.user, all: wall }) });
     return true;
@@ -1828,7 +1832,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
     const path = url.searchParams.get("path") ?? "";
     const wp = principalOf(req);
     // 与 search/tree 同闸(?person= 收窄):清单收窄了正文照给=泄漏原样在。
-    const person = viewerPerson(req, url);
+    const person = viewerPerson(req, url, new Grants(engine.db));
     const wall = person === undefined && isAdmin(req);
     if (!engine.wiki.viewable(repo, path, person ?? wp?.user, wall)) {
       sendJson(res, 403, { error: "acl: page not viewable by this principal" });
@@ -2126,6 +2130,84 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       return true;
     }
   }
+  // ---- 跨身份只读权限项(read.all):审计面 + 写面(两把门都只给管理档;其余 403) ----
+  // 一条权限项 = 一行 resource_grant(subject → perm:read.all,level=read),真源仍是 config/grants.json ⇒
+  // 与技能/MCP 授权同一张清单,不另建第二份清单。读面答**此刻真的在效**的持有情况(派生索引=运行时读的
+  // 就是它,答真源原文会把"改了文件但没重启"读成"一切正常");写面先对回真源再动那一行(同 /v1/admin/grants
+  // 的单写者纪律)。非管理档 403 是两件事:既看不到别人的持有情况,也不给自己发跨身份读(自授 = 没有审计)。
+  if (url.pathname === "/v1/admin/permissions") {
+    if (!isAdmin(req)) {
+      sendJson(res, 403, { error: `read.all denied: ${SENSITIVE_WRITE_PORTS["/v1/admin/permissions"]?.resource}` });
+      return true;
+    }
+    const truthPath = join(engine.stateDir, "config", "grants.json");
+    const grants = new Grants(engine.db, { truth: { path: truthPath } });
+    if (req.method === "GET" || req.method === "HEAD") {
+      const now = new Date().toISOString();
+      const holders = grants
+        .grants()
+        .filter((g) => g.resource_id === READ_ALL_RESOURCE)
+        .map((g) => ({
+          subject: g.subject,
+          level: g.level,
+          granted_by: g.granted_by,
+          granted_ts: g.created_ts,
+          expires_ts: g.expires_ts,
+          // 过期行照列但标出来:此刻已不生效,列出来是为了「谁曾经拿到过」也查得动。
+          active: g.expires_ts === null || g.expires_ts > now,
+        }));
+      sendJson(res, 200, { ok: true, permission: READ_ALL_RESOURCE, holders });
+      return true;
+    }
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: "GET|POST required" });
+      return true;
+    }
+    let pbody: Record<string, unknown>;
+    try {
+      pbody = JSON.parse((await readReqBody(req)).toString("utf8")) as Record<string, unknown>;
+    } catch {
+      sendJson(res, 400, { error: "invalid JSON body" });
+      return true;
+    }
+    const action = typeof pbody.action === "string" ? pbody.action : "";
+    if (action !== "grant" && action !== "revoke") {
+      sendJson(res, 400, { error: "action 只认 grant|revoke" });
+      return true;
+    }
+    const subject = typeof pbody.subject === "string" ? pbody.subject.trim() : "";
+    // 不给 `*`:`*` = 任意主体(含匿名基线),拿来当跨身份通行证等于把「默认关闭」翻成「默认全开」。
+    if (!subject || subject === "*") {
+      sendJson(res, 400, { error: "subject 必填且必须是具名主体(person:<名> 或 group:@<组>)" });
+      return true;
+    }
+    const target = subject.startsWith("person:") || subject.startsWith("group:") ? subject : `person:${subject}`;
+    const operator = verifiedUser(req) ?? principalOf(req)?.user;
+    try {
+      // 写前先把派生索引对回真源(坏真源=抛=拒这一笔,不猜),否则手工改过的文件会被旧索引覆盖回去。
+      if (existsSync(truthPath)) importGrantsText(engine.db, readFileSync(truthPath, "utf8"), truthPath);
+      else grants.syncTruth();
+      if (action === "grant") {
+        const expires = typeof pbody.expires === "string" && pbody.expires.trim() ? pbody.expires.trim() : undefined;
+        if (expires !== undefined && !(Date.parse(expires) > Date.now())) {
+          sendJson(res, 400, { error: "expires 必须是未来的 ISO 时刻(给一个已过期或读不出来的时刻没有意义:要长期有效就不填)" });
+          return true;
+        }
+        grants.grant(target, READ_ALL_RESOURCE, "read", typeof pbody.note === "string" ? pbody.note : "面板授权面", {
+          ...(expires ? { expires } : {}),
+          ...(operator ? { by: operator } : {}),
+        });
+        sendJson(res, 200, { ok: true, grant: { subject: target, resource_id: READ_ALL_RESOURCE, level: "read", ...(expires ? { expires } : {}) } });
+        return true;
+      }
+      const gone = grants.revoke(target, READ_ALL_RESOURCE);
+      sendJson(res, gone ? 200 : 404, gone ? { ok: true } : { ok: false, error: `没有这条 grant:${target} → ${READ_ALL_RESOURCE}` });
+      return true;
+    } catch (e) {
+      sendJson(res, 500, { error: String((e as Error)?.message ?? e) });
+      return true;
+    }
+  }
   if (req.method === "GET" && url.pathname === "/v1/admin/workspace/pending") {
     if (!workspace) {
       sendJson(res, 503, { error: "workspace store unavailable" });
@@ -2134,7 +2216,7 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     const { store, close } = workspace();
     try {
       const admin = isAdmin(req);
-      const person = viewerPerson(req, url) ?? verifiedUser(req);
+      const person = viewerPerson(req, url, new Grants(engine.db)) ?? verifiedUser(req);
       const rows = [...store.pending(), ...store.stuck()].filter((r) => admin || person === undefined || r.person_id === person);
       sendJson(res, 200, { rows });
       return true;

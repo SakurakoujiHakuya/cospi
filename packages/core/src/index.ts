@@ -29,6 +29,8 @@ export {
   isSharedTicket,
   isAdmin,
   viewScopeOf,
+  holdsReadAll,
+  READ_ALL_RESOURCE,
   rankAtLeast,
   SCOPE_RANK,
   ACCESS_FACES,

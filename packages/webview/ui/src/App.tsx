@@ -66,8 +66,12 @@ type PanelPluginPage,
 revokeDevice,
 fetchInvites,
 issueInvite,
+fetchReadAll,
+grantReadAll,
+revokeReadAll,
 type DeviceRow,
 type InviteRow,
+type ReadAllHolder,
 rmEnv,
 setEnv,
 submit,
@@ -1832,6 +1836,9 @@ async function passkeyGetCredential(options: Record<string, unknown>): Promise<u
 function IdentityPanel(): React.ReactElement {
   const [devices, setDevices] = React.useState<DeviceRow[]>([]);
   const [invites, setInvites] = React.useState<InviteRow[]>([]);
+  const [holders, setHolders] = React.useState<ReadAllHolder[]>([]);
+  const [grantTo, setGrantTo] = React.useState("");
+  const [grantDays, setGrantDays] = React.useState("");
   const [ext, setExt] = React.useState("");
   const [msg, setMsg] = React.useState("");
   const [issued, setIssued] = React.useState("");
@@ -1839,6 +1846,7 @@ function IdentityPanel(): React.ReactElement {
   const reload = React.useCallback(() => {
     fetchDevices().then(setDevices).catch((e: unknown) => setMsg(String(e)));
     fetchInvites().then(setInvites).catch(() => undefined);
+    fetchReadAll().then(setHolders).catch(() => undefined);
   }, []);
   React.useEffect(() => {
     reload();
@@ -1981,6 +1989,87 @@ function IdentityPanel(): React.ReactElement {
             </TableBody>
           </Table>
           {msg ? <p className="text-xs text-destructive">{msg}</p> : null}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader className="p-4 pb-2">
+          <CardTitle className="text-sm">跨身份只读(read.all;默认关闭)</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-2 p-4 pt-0">
+          <p className="text-xs text-muted-foreground">
+            非管理档身份默认只看得到自己的数据。在这里授予后,该身份可<strong>只读</strong>他人的票 / 事件 / 审计 / 台账;
+            撤销或到期即时收回(到期不必谁来撤)。这里只放只读权限,不给写权限。
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={grantTo}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setGrantTo(e.target.value)}
+              placeholder="授予给谁(person,如 alice)"
+              className="h-9 w-48 rounded-md border bg-background px-3 text-sm"
+            />
+            <input
+              value={grantDays}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setGrantDays(e.target.value)}
+              placeholder="有效天数(留空=不过期)"
+              className="h-9 w-40 rounded-md border bg-background px-3 text-sm"
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!grantTo.trim()}
+              onClick={() =>
+                void (async () => {
+                  const who = grantTo.trim();
+                  const days = Number.parseInt(grantDays.trim(), 10);
+                  const expires = Number.isFinite(days) && days > 0 ? new Date(Date.now() + days * 86_400_000).toISOString() : undefined;
+                  try {
+                    await grantReadAll(who, expires);
+                    setMsg(`已授予 ${who}:${expires ? `到 ${fmtTime(expires)}` : "不过期"}`);
+                    setGrantTo("");
+                    setGrantDays("");
+                    reload();
+                  } catch (e) {
+                    setMsg(String((e as Error)?.message ?? e));
+                  }
+                })()
+              }
+            >
+              授予
+            </Button>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>持有者</TableHead>
+                <TableHead>档位</TableHead>
+                <TableHead>谁给的</TableHead>
+                <TableHead>授予时间</TableHead>
+                <TableHead>过期</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {holders.map((h) => (
+                <TableRow key={h.subject}>
+                  <TableCell className="font-mono text-xs">{h.subject}</TableCell>
+                  <TableCell className="text-xs">{h.active ? h.level : `${h.level}(已过期)`}</TableCell>
+                  <TableCell className="text-xs">{h.granted_by ?? "—"}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{fmtTime(h.granted_ts)}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{h.expires_ts ? fmtTime(h.expires_ts) : "不过期"}</TableCell>
+                  <TableCell className="text-right">
+                    <Button size="sm" variant="ghost" className="text-destructive" onClick={() => void revokeReadAll(h.subject).then(reload).catch((e: unknown) => setMsg(String(e)))}>
+                      收回
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+              {!holders.length && (
+                <TableRow>
+                  <TableCell colSpan={6} className="text-center text-xs text-muted-foreground">(没人持有 — 跨身份读默认关闭)</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
         </CardContent>
       </Card>
     </div>

@@ -89,6 +89,8 @@ jobs:
         run: node tools/audit-test.mjs
       - name: "identity/admin two-axis gate (anon != full read, non-admin sees self only, admin tier sees all, identity-admin writes 403)"
         run: node tools/access-test.mjs
+      - name: "read.all 跨身份只读权限项 (默认关闭 → 授予后跨身份 → 撤销即收回;非管理档调管理面 403;管理档不受影响)"
+        run: node tools/read-all-test.mjs
       - name: quota + principals (verified attribution, hard 429, soft once/day, scope)
         run: node tools/quota-test.mjs
       - name: evolution flow (four hard gates / once-key MR / channel reply isolation)

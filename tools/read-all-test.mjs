@@ -1,0 +1,234 @@
+// 跨身份只读权限项(read.all)验收。真源只有一份:resource_grant 行 + config/grants.json
+// (与技能/MCP 授权同一张清单),所以这里验的是「那条清单被改动时,读取面立刻跟着变」:
+//   ① 默认关闭 ⇒ 非管理档只看得到本人(档再高也一样,但档位本身不在这条链上被收窄)。
+//   ② 授予后 ⇒ 同一主体(非管理档)能跨身份读:面板快照 / 审计导出 / daemon 票面 / usage 一起放开。
+//   ③ 撤销后 ⇒ 立刻回到只看自己(每请求现算授权面,不留缓存里的旧授权)。
+//   ④ 非管理档调管理面(读面 + 写面)⇒ 403,且不给「给自己发权限」的口子。
+//   ⑤ 管理档不受影响:全量读照旧(admin 档 + 受信共享票都仍拿全量)。
+//   ⑥ 形状细节:`*` 通配基线不算持有;过期行不算持有;写面写穿真源文件时带上授予者与过期时刻。
+// 自含、确定性、零真模型出口:fixture 直插 Engine,面板面与 daemon 面都走内存 req/res。
+import { EventEmitter } from "node:events";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Engine, Grants, ResourceResolver } from "../packages/core/src/index.ts";
+import { setPrincipal } from "../packages/core/src/principal.ts";
+import { viewScopeOf, holdsReadAll, isAdmin, READ_ALL_RESOURCE } from "../packages/core/src/access.ts";
+import { adminRouter } from "../packages/cli/src/routes.ts";
+import { mountPanel } from "../packages/webview/src/index.ts";
+
+let fails = 0;
+const ok = (c, m) => {
+  if (!c) {
+    console.error("FAIL:", m);
+    fails++;
+  }
+};
+
+const home = mkdtempSync(join(tmpdir(), "read-all-"));
+const engine = new Engine(home);
+const tA = engine.submit({ text: "甲的活(甲=alice)", user: "alice", channel: "webapp" });
+const tB = engine.submit({ text: "乙的活(乙=bob)", user: "bob", channel: "webapp" });
+const led = (id, user, ticket) => ({
+  gw_request_id: id, ts: new Date().toISOString(), user, channel: "webapp", purpose: "worker",
+  ticket, assignment: `asg-${id}`, provider: "p", model_id: "m", model_class: "s",
+  tokens_in: 10, tokens_out: 5, cache_read: 0, reasoning: 0, transport: "local",
+  status: "ok", latency_ms: 1, http_status: 200, cost: 0.1, basis: "reported_external",
+});
+engine.recordLedger(led("ga", "alice", tA.ticketId));
+engine.recordLedger(led("gb", "bob", tB.ticketId));
+
+const panel = mountPanel(engine);
+const ALICE = { user: "alice", scope: "chat" };
+const ROOT = { user: "root", scope: "admin" };
+const SHARED = { user: "local", scope: "admin", legacy: true };
+
+// —— 内存 req/res(与 access-test 同形:GET 无体,POST 体经 data/end 送达) ——
+function mockReq(method = "GET", body, principal) {
+  const req = new EventEmitter();
+  req.method = method;
+  req.headers = { "content-type": "application/json" };
+  req.destroy = () => {};
+  if (principal) setPrincipal(req, principal);
+  queueMicrotask(() => {
+    if (body !== undefined) req.emit("data", Buffer.from(body));
+    req.emit("end");
+  });
+  return req;
+}
+function mockRes() {
+  const chunks = [];
+  const res = {
+    chunks,
+    statusCode: 0,
+    headers: {},
+    writeHead(status, headers) {
+      this.statusCode = status;
+      this.headers = { ...this.headers, ...(headers ?? {}) };
+      return this;
+    },
+    setHeader(k, v) {
+      this.headers[k] = v;
+    },
+    end(chunk) {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? Buffer.from(chunk) : Buffer.from(String(chunk)));
+      res.resolve();
+    },
+  };
+  res.done = new Promise((r) => (res.resolve = r));
+  return res;
+}
+async function face(path, { method = "GET", body, principal } = {}) {
+  const req = mockReq(method, body, principal);
+  const res = mockRes();
+  const handled = panel(req, res, new URL(path, "http://t.local"));
+  ok(handled === true, `${path}:面板面未接管(返回 ${handled})`);
+  await res.done;
+  return { status: res.statusCode, text: Buffer.concat(res.chunks).toString("utf8"), json() { return JSON.parse(this.text); } };
+}
+async function daemon(path, { method = "GET", body, principal } = {}) {
+  const req = mockReq(method, body, principal);
+  const res = mockRes();
+  const handled = await adminRouter(engine, undefined, req, res, new URL(path, "http://t.local"), undefined, undefined);
+  ok(handled === true, `${path}:daemon 命令面未接管(返回 ${handled})`);
+  await res.done;
+  return { status: res.statusCode, text: Buffer.concat(res.chunks).toString("utf8"), json() { return JSON.parse(this.text); } };
+}
+
+/** 面板快照里看得到的票 id(收窄与否就看这个集合是否含他人票)。 */
+const seenTickets = (json) => (json.tickets ?? []).map((t) => t.id);
+const hasOthers = (ids) => ids.includes(tB.ticketId);
+
+// 授权面直接写库(= 面板写面背后干的同一件事);写穿到真源文件,与 daemon 同一条路。
+const grant = (subject, opts) => new Grants(engine.db, { truth: { path: join(home, "config", "grants.json") } }).grant(subject, READ_ALL_RESOURCE, "read", "测试授予", opts);
+const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "config", "grants.json") } }).revoke(subject, READ_ALL_RESOURCE);
+
+// ---- ① 默认关闭:非管理档只看得到本人 ----
+{
+  ok(!holdsReadAll(mockReq("GET", undefined, ALICE)), "①没有授权面可查 = 不持有(默认关闭不靠档位兜底)");
+  ok(!holdsReadAll(mockReq("GET", undefined, ALICE), new Grants(engine.db)), "①空清单 = 不持有");
+  ok(!holdsReadAll(mockReq(), new Grants(engine.db)), "①无身份 = 不持有(权限项挂在具名主体上)");
+
+  const st = await face("/panel/state", { principal: ALICE });
+  ok(!hasOthers(seenTickets(st.json())), `①alice 默认只看自己那张票:${JSON.stringify(seenTickets(st.json()))}`);
+  const trend = st.json().budgetTrend ?? [];
+  ok(trend.length > 0 && trend.every((r) => r.user === "alice"), `①默认 trend 只回本人账:${JSON.stringify(trend.map((r) => r.user))}`);
+  const foreign = await face(`/panel/audit?ticket=${tB.ticketId}`, { principal: ALICE });
+  ok(foreign.status === 403 && !foreign.text.includes("乙的活"), `①默认导他人票审计=403 且体不外漏(got ${foreign.status})`);
+  const tickets = await daemon("/v1/admin/tickets", { principal: ALICE });
+  ok(!tickets.json().tickets.some((t) => t.id === tB.ticketId), "①默认 daemon 票面列不出他人票");
+  const usage = await daemon("/v1/usage", { principal: ALICE });
+  ok(usage.json().rows.every((r) => r.user === "alice"), `①默认 usage 只回本人账:${JSON.stringify(usage.json().rows.map((r) => r.user))}`);
+}
+
+// ---- ② 授予后:同一主体能跨身份读(四张面一起放开) ----
+{
+  grant("person:alice", { by: "root" });
+  ok(holdsReadAll(mockReq("GET", undefined, ALICE), new Grants(engine.db)), "②授予后 alice 持有 read.all");
+
+  const st = await face("/panel/state", { principal: ALICE });
+  ok(hasOthers(seenTickets(st.json())), `②授予后 alice 看得到乙的票:${JSON.stringify(seenTickets(st.json()))}`);
+  const trend = st.json().budgetTrend ?? [];
+  ok(trend.some((r) => r.user === "bob"), "②授予后 trend 含他人账(全量读放开)");
+  const foreign = await face(`/panel/audit?ticket=${tB.ticketId}`, { principal: ALICE });
+  ok(foreign.status === 200 && foreign.json().ticket?.id === tB.ticketId, `②授予后导他人票审计=200(got ${foreign.status})`);
+  const tickets = await daemon("/v1/admin/tickets", { principal: ALICE });
+  ok(tickets.json().tickets.some((t) => t.id === tB.ticketId), "②授予后 daemon 票面列得出他人票");
+  const one = await daemon(`/v1/admin/ticket?id=${tB.ticketId}`, { principal: ALICE });
+  ok(one.status === 200, `②授予后看得起他人的单票详情(got ${one.status})`);
+  const usage = await daemon("/v1/usage", { principal: ALICE });
+  ok(usage.json().rows.some((r) => r.user === "bob"), "②授予后 usage 不再夹回本人");
+  const narrowed = await daemon(`/v1/usage?person=bob`, { principal: ALICE });
+  ok(narrowed.json().rows.every((r) => r.user === "bob"), "②?person= 指名他人也放行(跨身份读=可指名,不只是放开全量)");
+
+  // 审计面:持有清单要答得出「谁持有 / 谁给的 / 何时过期」。
+  const list = await daemon("/v1/admin/permissions", { principal: ROOT });
+  const row = list.json().holders?.find((h) => h.subject === "person:alice");
+  ok(list.status === 200 && !!row, `②审计面列得出持有者(got ${list.status})`);
+  ok(row?.granted_by === "root", `②审计面答得出谁给的:${JSON.stringify(row?.granted_by)}`);
+  ok(row?.expires_ts === null && row?.active === true, `②未给过期时刻 = 不过期且标记在效:${JSON.stringify([row?.expires_ts, row?.active])}`);
+
+  // 撤销后立刻回到只看自己(不留缓存里的旧授权)。
+  ok(revoke("person:alice"), "③撤销返回 true(确有一行可撤)");
+  ok(!holdsReadAll(mockReq("GET", undefined, ALICE), new Grants(engine.db)), "③撤销后判定面立刻收回");
+  const after = await face("/panel/state", { principal: ALICE });
+  ok(!hasOthers(seenTickets(after.json())), `③撤销后面板快照回到只看自己:${JSON.stringify(seenTickets(after.json()))}`);
+  const afterAudit = await face(`/panel/audit?ticket=${tB.ticketId}`, { principal: ALICE });
+  ok(afterAudit.status === 403, `③撤销后导他人票审计回到 403(got ${afterAudit.status})`);
+  const afterUsage = await daemon("/v1/usage", { principal: ALICE });
+  ok(afterUsage.json().rows.every((r) => r.user === "alice"), "③撤销后 usage 回到只回本人");
+  const listed = await daemon("/v1/admin/permissions", { principal: ROOT });
+  ok(!listed.json().holders.some((h) => h.subject === "person:alice"), "③撤销后审计面也查不到这一行");
+}
+
+// ---- ④ 非管理档调管理面 ⇒ 403 且零副作用 ----
+{
+  const before = JSON.parse(readFileSync(join(home, "config", "grants.json"), "utf8")).grants.length;
+  const read = await daemon("/v1/admin/permissions", { principal: ALICE });
+  ok(read.status === 403, `④非管理档查持有清单=403(got ${read.status})`);
+  ok(!read.text.includes("person:"), `④403 回包不外漏持有情况:${read.text.slice(0, 80)}`);
+  const self = await daemon("/v1/admin/permissions", { method: "POST", body: JSON.stringify({ action: "grant", subject: "alice" }), principal: ALICE });
+  ok(self.status === 403, `④非管理档给自己发跨身份读=403(got ${self.status})`);
+  const after = JSON.parse(readFileSync(join(home, "config", "grants.json"), "utf8")).grants.length;
+  ok(after === before, `④403 零副作用:真源文件没多出行(${before} → ${after})`);
+  const anon = await daemon("/v1/admin/permissions");
+  ok(anon.status === 403, `④匿名查持有清单=403(got ${anon.status})`);
+}
+
+// ---- ⑤ 管理档不受影响(全量仍绿) ----
+{
+  for (const [label, p] of [["admin 档", ROOT], ["受信共享票", SHARED]]) {
+    const st = await face("/panel/state", { principal: p });
+    ok(hasOthers(seenTickets(st.json())), `⑤${label} 仍看全量(乙的票在):${JSON.stringify(seenTickets(st.json()))}`);
+    const aud = await face(`/panel/audit?ticket=${tB.ticketId}`, { principal: p });
+    ok(aud.status === 200, `⑤${label} 导他人票审计仍=200(got ${aud.status})`);
+    const usage = await daemon("/v1/usage", { principal: p });
+    ok(usage.json().rows.some((r) => r.user === "bob"), `⑤${label} usage 仍不被夹回本人`);
+    const list = await daemon("/v1/admin/permissions", { principal: p });
+    ok(list.status === 200, `⑤${label} 查持有清单=200(got ${list.status})`);
+  }
+  const issued = await daemon("/v1/admin/permissions", { method: "POST", body: JSON.stringify({ action: "grant", subject: "bob", expires: "2099-01-01T00:00:00.000Z" }), principal: ROOT });
+  ok(issued.status === 200, `⑤管理档写面放行(got ${issued.status})`);
+  const truth = JSON.parse(readFileSync(join(home, "config", "grants.json"), "utf8"));
+  const row = truth.grants.find((g) => g.subject === "person:bob" && g.resource_id === READ_ALL_RESOURCE);
+  ok(row?.level === "read" && row?.by === "root" && row?.expires === "2099-01-01T00:00:00.000Z", `⑤写穿真源带齐 by/expires:${JSON.stringify(row)}`);
+  const bad = await daemon("/v1/admin/permissions", { method: "POST", body: JSON.stringify({ action: "grant", subject: "*" }), principal: ROOT });
+  ok(bad.status === 400, `⑤` + "`" + `*` + "`" + ` 通配主体=400(不给「默认全开」的口子,got ${bad.status})`);
+  const gone = await daemon("/v1/admin/permissions", { method: "POST", body: JSON.stringify({ action: "revoke", subject: "person:bob" }), principal: ROOT });
+  ok(gone.status === 200, `⑤撤销已持有的那一行=200(got ${gone.status})`);
+  const none = await daemon("/v1/admin/permissions", { method: "POST", body: JSON.stringify({ action: "revoke", subject: "person:nobody" }), principal: ROOT });
+  ok(none.status === 404, `⑤撤销不存在的 grant=404(got ${none.status})`);
+}
+
+// ---- ⑥ 形状:`*` 基线与过期行都不算持有 ----
+{
+  const g = new Grants(engine.db);
+  g.grant("*", READ_ALL_RESOURCE, "read");
+  ok(g.levelFor("mallory", "skill:nope") === null, "⑥悬空资源仍 fail-closed(权限项豁免只针对 perm: 自己)");
+  ok(g.holdsPermission("mallory", READ_ALL_RESOURCE) === null, "⑥`*` 通配行不算持有(否则默认关闭=默认全开)");
+  ok(g.holdsPermission("mallory", "skill:nope") === null, "⑥没登记过的资源判不出持有");
+  g.revoke("*", READ_ALL_RESOURCE);
+  ok(g.dangling().length === 0, `⑥perm: 权限项不算悬空:${JSON.stringify(g.dangling())}`);
+
+  g.grant("person:carol", READ_ALL_RESOURCE, "read", undefined, { expires: "2020-01-01T00:00:00.000Z" });
+  const CAROL = { user: "carol", scope: "chat" };
+  ok(!holdsReadAll(mockReq("GET", undefined, CAROL), g), "⑥过期行不算持有(到期即收回,不必谁来撤)");
+  ok(viewScopeOf(mockReq("GET", undefined, CAROL), g).full === false, "⑥过期后视角回到只看自己");
+  g.grant("person:carol", READ_ALL_RESOURCE, "read", undefined, { expires: "2099-01-01T00:00:00.000Z" });
+  ok(holdsReadAll(mockReq("GET", undefined, CAROL), g), "⑥未来时刻算持有");
+  ok(viewScopeOf(mockReq("GET", undefined, CAROL), g).full === true, "⑥在效期间 = 全量读");
+  ok(isAdmin(mockReq("GET", undefined, CAROL)) === false, "⑥权限项不改档位:carol 仍是非管理档");
+
+  // 执行授权那把闸同过一遍:两档语义没被这次改动搅浑。
+  const resolver = new ResourceResolver(g);
+  ok(!resolver.can("mallory", READ_ALL_RESOURCE, "use"), "⑥跨身份只读不给 use(只读就是只读)");
+  ok(!resolver.can("carol", "skill:nope", "read"), "⑥未登记资源恒拒(fail-closed 不变)");
+}
+
+engine.db.$client.close();
+rmSync(home, { recursive: true, force: true });
+if (fails) {
+  console.error(`read-all-test: ${fails} 处失败`);
+  process.exit(1);
+}
+console.log("read-all-test: 全部通过");

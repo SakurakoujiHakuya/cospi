@@ -860,6 +860,40 @@ export async function issueInvite(externalId: string): Promise<InviteRow & { lin
   return (await r.json()) as InviteRow & { link: string };
 }
 
+/**
+ * 跨身份只读权限项(read.all)的持有行:一条 = 一行 resource_grant(subject → perm:read.all)。
+ * 线格式镜像 /v1/admin/permissions 的回包(改一侧两处同步):`granted_by`=谁给的,`expires_ts`=何时过期。
+ */
+export interface ReadAllHolder {
+  subject: string;
+  level: "read" | "use";
+  granted_by: string | null;
+  granted_ts: string;
+  /** null = 不过期。 */
+  expires_ts: string | null;
+  /** 此刻是否还在效(过期行照列,但已不生效)。 */
+  active: boolean;
+}
+
+export async function fetchReadAll(): Promise<ReadAllHolder[]> {
+  const r = await fetch("/v1/admin/permissions");
+  if (!r.ok) throw new Error(`permissions ${r.status}`);
+  const body = (await r.json()) as { holders?: ReadAllHolder[] };
+  return body.holders ?? [];
+}
+
+export async function grantReadAll(subject: string, expires?: string): Promise<void> {
+  const body: Record<string, string> = { action: "grant", subject };
+  if (expires) body.expires = expires;
+  const r = await fetch("/v1/admin/permissions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`grant ${r.status}`);
+}
+
+export async function revokeReadAll(subject: string): Promise<void> {
+  const r = await fetch("/v1/admin/permissions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "revoke", subject }) });
+  if (!r.ok) throw new Error(`revoke ${r.status}`);
+}
+
 export async function login(token: string): Promise<boolean> { const r = await fetch("/v1/auth", {
   method: "POST",
   headers: { "content-type": "application/json" },

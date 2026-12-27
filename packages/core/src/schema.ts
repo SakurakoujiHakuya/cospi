@@ -457,6 +457,9 @@ export const resourceGrant = sqliteTable(
     resource_id: text().notNull(),
     level: text().notNull(),
     created_ts: text().notNull(),
+    // 权限项(如 perm:read.all)带的两个字段:过期时刻(ISO,缺省=不过期)与授予者(审计要能答「谁给的」)。
+    expires_ts: text(),
+    granted_by: text(),
     note: text(),
   },
   (t) => [uniqueIndex("idx_grant_subject_resource").on(t.subject, t.resource_id)],

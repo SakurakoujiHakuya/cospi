@@ -137,6 +137,7 @@ HTTP 面（`/v1/mcp`，**无状态** MCP Streamable HTTP，对齐 MCP 2026-07-28
 - **场景路由**：`config/routes.json` 的场景 = 路由与预算唯一主体（`usage_ledger.scene`；无场景不设帽只记账）；`routing:"order"` 组内顺序降级（每跳留账，全链尽 fail-closed，场景帽 429 不跳链）；触发人只记 `usage_ledger.user` 不拦截（按人限=同名个人场景）；`principals.json` 的 `hard_cny/soft_cny` 仅作同名个人场景的兼容预算回退（场景配了 budget 则场景优先）。
 - **审计**：`domain_events` 只追加；`auditBundle` 按 `ticket:<id>` 及其 assignment / trigger 收口，**禁止**混入无关事件；执行会话 JSONL（工作区文件，= §13 落位四格里的「工作区」格，不是账本格）原样入 archive。
 - **身份**：`person` 与 `identity` 多对一；解析 fail-closed（未映射或已解绑一律无授权，无模糊匹配）。授权收敛在 `Policy.decide` 单点。
+- **跨身份只读**：档位答「够不够得着这个面」，不看「能看多少」——后者是第二个问题。非管理档默认只看本人数据；要跨身份读必须**显式持有** `perm:read.all` 权限项，真源与技能/MCP 授权同一张授权清单（`resource_grant` ⇄ `config/grants.json`），**禁止**为此另建第二份清单或把它降回档位。默认关闭：`*` 通配主体与 `defaultPolicy: "public"` 的 read 基线都**不算**持有（否则「默认关闭」等于「默认全开」）；撤销或到期即时收回，持有清单本身要查得到「谁持有 / 谁给的 / 何时过期」。
 - **检索隔离**：`wiki_acl` 旁表，无行视为 public，坏值 fail-closed；检索 SQL **必须**带 principal 谓词，禁止 per-person 复制索引。
 - **输出隔离**：`ticket.visibility` 默认 `owner`；群聊且非 public **必须**只发状态摘要，全文留面板与私聊。
 - **鉴权**：daemon 启动生成 0600 本地凭据 `daemon.secret`，同机 CLI/MCP 自动携带，闸**必须**开启；仅 `/admin/health` 与面板零数据 HTML 豁免。

@@ -7,8 +7,10 @@
  *  2. **是不是管理档** = `isAdmin(req)` —— 只有管理档(admin 档 ∪ 受信共享票)能看**全量**、
  *     能操作**身份管理**(增删改 principals / 改 grants·perms)。
  *
- * 两轴的乘积才是「这个请求能看多少」= `viewScopeOf(req)`:管理档=全量;其余(含**无身份**)一律按
- * `user` 收敛到本人 ⇒ 「没带身份」不再等于「看全量」。
+ * 两轴的乘积才是「这个请求能看多少」= `viewScopeOf(req, grants?)`:管理档=全量;其余(含**无身份**)一律按
+ * `user` 收敛到本人 ⇒ 「没带身份」不再等于「看全量」。非管理档想跨身份**只读**,靠显式持有
+ * `READ_ALL_RESOURCE` 这条权限项(默认关闭,真源同 `grants.ts` 那张授权清单)——档位与权限项是两回事:
+ * 档位答「够不够得着这个面」,权限项答「这个身份有没有被允许跨身份读」。
  *
  * 与 `selfdev.ts` 的 `DENY_PATHS` 同哲学:判定式只在这里写一遍。消费方(面板路由 / daemon 路由 /
  * 鉴权闸)一律读这里,不在各自文件里再抄一份 `scope === "admin"` / `legacy === true` 字面量比较——
@@ -16,6 +18,7 @@
  */
 
 import { principalOf, type Principal } from "./principal.ts";
+import type { Grants } from "./grants.ts";
 
 /**
  * 无已验证身份时的查看主体。与落账口径同源:匿名请求写出的台账行也记 `local`
@@ -32,7 +35,7 @@ export interface ViewScope {
    * 不能因为「是管理档」就退化成 `local`,否则管理档的账就记到一个不存在的身份上。
    */
   user: string;
-  /** true=管理档,看全量;false=按 `user` 收敛到本人。 */
+  /** true=管理档,或显式持有跨身份只读权限项;false=按 `user` 收敛到本人。 */
   full: boolean;
 }
 
@@ -58,12 +61,32 @@ export function isAdmin(req: object): boolean {
 }
 
 /**
- * 两轴乘积 = 这个请求能看多少。只读数据面(票 / 事件 / 审计 / 投递账 / 趋势)一律按它收窄:
- * 管理档=全量;其余(含**无身份**)只看 `user` 等于本人的行。
+ * 跨身份只读**权限项**(资源 id)。它不是档位:档位答「有没有身份 × 是不是管理档」,这条答
+ * 「这个非管理档身份有没有被**显式授予**跨身份只读」。真源与技能/MCP 授权同一张清单
+ * (`resource_grant` 行 + `config/grants.json` 文件),所以「谁持有 / 谁给的 / 什么时候过期」在一处可查,
+ * 不另建第二份清单。**默认关闭**:没有这条 grant 就只有档位判定。
  */
-export function viewScopeOf(req: object): ViewScope {
+export const READ_ALL_RESOURCE = "perm:read.all";
+
+/**
+ * 非管理档的跨身份只读:必须**显式持有** `READ_ALL_RESOURCE`(档位再高也不经这里给;`*` 通配基线不算、
+ * 过期行不算)。无身份恒 false——权限项挂在具名主体上,匿名没有主体。
+ */
+export function holdsReadAll(req: object, grants?: Grants): boolean {
   const p = principalOf(req);
-  return { user: p?.user ?? ANON_USER, full: isAdmin(req) };
+  return p !== undefined && grants !== undefined && grants.holdsPermission(p.user, READ_ALL_RESOURCE) !== null;
+}
+
+/**
+ * 两轴乘积 + 权限项 = 这个请求能看多少。只读数据面(票 / 事件 / 审计 / 投递账 / 趋势)一律按它收窄:
+ * 管理档,或**显式持有跨身份只读**的非管理档 = 全量;其余(含**无身份**)只看 `user` 等于本人的行。
+ *
+ * `grants` 缺省 = 不查权限项(只按档位收窄),与改动前逐字同形;要启用权限项的调用点必须自己把授权面
+ * 快照递进来(每请求现算、不缓存 ⇒ 撤销/过期即时生效,不给「撤了但缓存里还有效」留口子)。
+ */
+export function viewScopeOf(req: object, grants?: Grants): ViewScope {
+  const p = principalOf(req);
+  return { user: p?.user ?? ANON_USER, full: isAdmin(req) || holdsReadAll(req, grants) };
 }
 
 // ------------------------------------------------------------------
@@ -81,7 +104,8 @@ export const SCOPE_RANK: Record<AccessRank, number> = { worker: 0, panel: 1, cha
  *
  * 新增一条管理/只读路由时只改这一处:不写进表 = 要 chat 级(不会漏成"默认谁都能碰"),
  * 写 `[x, "admin"]` = 只有管理档够得着。面板只读面(`/panel*`)给 `panel` 档——面板数据面再按
- * `viewScopeOf` 收窄,所以 panel 档拿到的是**本人**的面板数据,不是全量。
+ * `viewScopeOf` 收窄,所以 panel 档默认拿到的是**本人**的面板数据;要跨身份读必须另外显式持有
+ * `READ_ALL_RESOURCE`(够得着这个面 ≠ 看得全量,两问各答一次)。
  */
 export const ACCESS_FACES: readonly (readonly [prefix: string, rank: AccessRank])[] = [
   ["/panel", "panel"],
