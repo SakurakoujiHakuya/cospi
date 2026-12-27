@@ -1,6 +1,6 @@
 {
   "name": "@cospi/router",
-  "version": "0.8.21",
+  "version": "0.8.22",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
