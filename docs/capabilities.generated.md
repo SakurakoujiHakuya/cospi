@@ -186,7 +186,7 @@
 | `vfs_node` | `vfsNode` | `person_id`, `path`, `kind`, `content`, `summary`, `tags`, `rev`, `content_hash`, `created_at`, `updated_at` |
 | `workspace_pending` | `workspacePending` | `id`, `person_id`, `path`, `kind`, `content`, `summary`, `tags`, `status`, `created_ts`, `decided_ts`, `decided_by`, `apply_error` |
 | `resource_catalog` | `resourceCatalog` | `id`, `type`, `path`, `title`, `description`, `version`, `created_ts`, `updated_ts`, `state`, `card` |
-| `resource_grant` | `resourceGrant` | `id`, `subject`, `resource_id`, `level`, `created_ts`, `note` |
+| `resource_grant` | `resourceGrant` | `id`, `subject`, `resource_id`, `level`, `created_ts`, `expires_ts`, `granted_by`, `note` |
 | `person_group` | `personGroup` | `person_id`, `group_name`, `created_ts` |
 
 <a id="mcp-tools"></a>
@@ -241,6 +241,7 @@
 
 真源：`.github/workflows/ci.yml` 与 `tools/*-test.mjs`（由 `tools/ci-test-manifest.mjs` 双向守卫）。
 
+- `tools/access-test.mjs`
 - `tools/acl-test.mjs`
 - `tools/acp-test.mjs`
 - `tools/action-callback-test.mjs`
@@ -264,6 +265,7 @@
 - `tools/create-home-test.mjs`
 - `tools/create-test.mjs`
 - `tools/decision-test.mjs`
+- `tools/deliver-test.mjs`
 - `tools/devassist-test.mjs`
 - `tools/docker-test.mjs`
 - `tools/docs-anchor-test.mjs`
@@ -337,6 +339,7 @@
 - `tools/processor-test.mjs`
 - `tools/qqbot-mock-test.mjs`
 - `tools/quota-test.mjs`
+- `tools/read-all-test.mjs`
 - `tools/release-pipeline-test.mjs`
 - `tools/repofs-test.mjs`
 - `tools/resolver-test.mjs`
