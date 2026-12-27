@@ -5,7 +5,7 @@ import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, re
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { openEngine, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel } from "@cospi/core";
+import { openEngine, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, checkUnignoredSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel, DEFAULT_PLUGIN_PERMISSIONS } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
@@ -35,7 +35,7 @@ import { skillResourceId, skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { WriteLock, withWriteLock } from "./lock.ts";
-import { issueToken, maskToken, readPrincipals, revokeToken, rotateToken } from "./tokens.ts";
+import { issueToken, maskToken, readPrincipals, requestMode, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:doctor 的「谁能进来」与「票面申请档位」两行读同一份真源
 import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
 import { auditGrants } from "./audit.ts";
 import { createBackup, restoreBackup } from "./backup.ts";
@@ -1032,6 +1032,33 @@ function acquireWriteLock(): (() => void) | null {
   }
 }
 
+/** plugins.json 的声明清单(#249):文件缺失或不是合法 JSON 数组都算空清单,与 `LocalPluginLoader.entries()` 同口径。 */
+function declaredPlugins(): PluginEntry[] {
+  try {
+    return JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8")) as PluginEntry[];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 空 Runner 面的三种成因(#249)——各给一行可行动指引,不再抛未捕获异常。
+ * ① `missing`:没有 plugins.json(或它不是合法 JSON 数组);② `unloaded`:有清单,但「启用且声明 exec 权限」
+ * 的条目装载数为 0 —— 三个模板默认都不声明 exec,这是**常态**不是配置坏了;③ `silent`:装载了插件但一个
+ * Runner 后端也没注册。旧文案把 ②③ 塌成「plugins.json 缺失或为空」= 与盘上事实相反(文件在、条目齐全)。
+ * 「没有 exec 声明」≠「没有执行体」:派遣走 Supervisor + 按派遣现铸的 worker 票面,与 Runner 后端面无关。
+ */
+function runnerFaceGap(cause: "missing" | "unloaded" | "silent", file: string, declared: PluginEntry[]): string {
+  if (cause === "missing") return `无 Runner 后端:缺 ${file}(Runner 后端由插件注册)→ cospi plugin install <名>,市场清单见 docs/plugin-market.md`;
+  if (cause === "unloaded") {
+    const withExec = declared.filter((x) => x.enabled && (x.permissions ?? DEFAULT_PLUGIN_PERMISSIONS).includes("exec"));
+    return withExec.length === 0
+      ? `无 Runner 后端:${file} 的 ${declared.length} 条条目没有一个「启用且声明 exec 权限」(默认模板即此态,不是配置坏了)→ 装 Runner 后端插件见 docs/plugin-market.md;执行体走 Supervisor 派遣,不受影响`
+      : `无 Runner 后端:${withExec.length} 条 exec 声明一个都没进装载清单(module 路径解析不到,或 env 需求不满足)→ cospi doctor 的插件行给跳过原因`;
+  }
+  return "无 Runner 后端:装载了插件但没有一个注册 Runner 后端(声明 exec ≠ 提供后端;module 解析失败也落在这里)→ cospi doctor 的插件行给跳过原因";
+}
+
 /** 单写者闸:daemon 持锁 = 打印拒因并退出码 1(一程命令拒写;daemon 停机 = 正常)。opts.write 缺省 = true(写面默认取锁);只读面(list/health)显式传 false。 */
 async function withRunners<T>(fn: (ctx: { engine: Engine; runners: ExecProvider[]; resolver: ResourceResolver }) => Promise<T>, opts: { write?: boolean } = { write: true }): Promise<T | undefined> {
   const release = opts.write ? acquireWriteLock() : null;
@@ -1042,14 +1069,26 @@ async function withRunners<T>(fn: (ctx: { engine: Engine; runners: ExecProvider[
   }
   const execs = new ExecRegistry();
   const engine = openEngine(stateDir);
+  const file = join(stateDir, "plugins.json");
+  const declared = declaredPlugins();
   // issue#65:只装载声明了 exec 权限的已启用插件(渠道/HTTP/cron 类不进 CLI 进程,避免与运行中 daemon 冲突)。
   const host = PluginHost.fromConfig({ stateDir, engine, execs, bus: engine.bus, scheduler: new Scheduler(), node: { id: "cli", role: "primary" }, only: ["exec"] });
+  // issue#249:空 Runner 面 = 可用面为空,不是崩溃。打印成因 + 退出码 1,不再让栈回溯冒到顶层。
   if (!host) {
     release?.();
-    throw new Error("plugins.json 缺失或为空(Runner 由插件注册)");
+    engine.db.$client.close();
+    console.error(runnerFaceGap(existsSync(file) ? "unloaded" : "missing", file, declared));
+    process.exitCode = 1;
+    return undefined;
   }
   await host.start();
   try {
+    // 空面也要给退出码:脚本要分得清「跑通了但一个后端都没有」与「跑通了」,否则 0 会被当成有后端。
+    if (execs.all().length === 0) {
+      console.error(runnerFaceGap("silent", file, declared));
+      process.exitCode = 1;
+      return undefined;
+    }
     const resolver = new ResourceResolver(new Grants(engine.db));
     return await fn({ engine, runners: execs.all(), resolver });
   } finally {
@@ -1850,9 +1889,32 @@ async function cmdDoctor(flags: Record<string, string> = {}): Promise<void> {
       }
     }
     row("gateway", existsSync(gwPath) ? `gw.json ✓ (port ${readGwPort()})${gwNote}` : "缺 gw.json → cp docs/gw.example.json .cospi/gw.json");
-    row("local-secret", existsSync(join(stateDir, "daemon.secret")) ? "daemon.secret ✓ (CLI 自动;面板登录填其内容)" : "缺(启动 daemon 生成)");
-    row("principals", existsSync(join(stateDir, "principals.json")) ? "principals.json ✓" : "未配置(开放模式)");
-    row("oauth", existsSync(join(stateDir, "oauth.json")) ? "oauth.json ✓" : "未配置");
+    // issue#246:这一行答的是「现在谁能进来」= 闸门事实,不再逐行打印四个凭据文件的存在性。
+    // 旧文案在 daemon.secret 在位时打印「principals.json 未配置(开放模式)」= 与事实相反:主钥匙在位 ⇒ 闸门照样要票面,匿名 401。
+    {
+      const keys: string[] = [];
+      if (process.env.COSPI_TOKEN !== undefined) keys.push("COSPI_TOKEN");
+      if (existsSync(join(stateDir, "daemon.secret"))) keys.push("daemon.secret");
+      const now = new Date().toISOString();
+      const people = [...new Set(Object.values(readPrincipals(stateDir)).map((d) => `${d.user}${d.scope ? `(${d.scope})` : "(chat)"}${d.expires_ts && d.expires_ts <= now ? " 已过期" : ""}`))];
+      row("auth", keys.length || people.length
+        ? `要票面:主钥匙 ${keys.join("+") || "无"}${people.length ? ` · 具名票 ${people.join(", ")}` : ""}`
+        : "开放模式:无任何凭据源 ⇒ 匿名放行(单人实例请留 daemon.secret 在位)");
+      row("oauth", existsSync(join(stateDir, "oauth.json")) ? "oauth.json ✓" : "未配置");
+    }
+    // issue#243:清单一致性出口 —— 敏感名状文件躺在工作树且没被 .gitignore 覆盖(#242 的引导态/CI 漏面)。
+    // 清单真源在 @cospi/core 的 SENSITIVE_GLOBS;这里只诊断,不改工作树。
+    {
+      const bare = checkUnignoredSecrets(stateDir);
+      row("secret-files", bare.length ? `⚠ ${bare.length} 个敏感名状文件未被 .gitignore 覆盖: ${bare.join(", ")}` : "✓ 无敏感名状文件裸奔");
+    }
+    // issue#247:票面自助申请流的档位是**算出来的**(读 config/token-policy.json,缺省 admin=self / 其余=approval)。
+    // 单人实例里这条流恒 self ⇒ 与 `cospi token issue` 等价,过去要翻 tokens.ts + routes.ts + templates/kits/*/ 三处才能确认 ⇒ 一行给答案。
+    {
+      const roster = readPrincipals(stateDir);
+      const modes = [...new Set(Object.values(roster).map((d) => `${d.user}:${requestMode(stateDir, d.user, d.scope ?? "chat")}`))];
+      row("token 申请", modes.length ? modes.join(" ") : `default:${requestMode(stateDir, "local", "admin")}(名单里没有第二个主体 ⇒ 申请流恒走 self,与 cospi token issue 等价)`);
+    }
     row("approval", existsSync(join(stateDir, "approval-templates.json")) ? "approval-templates.json ✓" : "未配置(create_approval 会拒单)");
     // issue#107 空槽位降级显式警告:缺判断层(filter_alias)=级联缩短+成本警告,不静默。
     {
@@ -1865,14 +1927,13 @@ async function cmdDoctor(flags: Record<string, string> = {}): Promise<void> {
       row("decision", warnings.length ? "⚠ 槽位空缺(见下)" : "✓ 槽位齐(system_one 判断层在位)");
       for (const w of warnings) console.log(`      ⚠ ${w}`);
     }
-    let extEntries: PluginEntry[] = [];
-    try {
-      extEntries = JSON.parse(readFileSync(join(stateDir, "plugins.json"), "utf8")) as PluginEntry[];
-    } catch {
-      /* 无清单=无插件 */
-    }
+    const extEntries = declaredPlugins();
     const exts = extEntries.filter((e) => e.enabled).map((e) => e.name ?? "?");
     row("plugins", exts.length ? exts.join(", ") : "none enabled");
+    // issue#249:Runner 后端面 = 声明 exec 权限的启用插件;默认模板一个都不声明 ⇒ 这条面本来就是空的。
+    // 空面不等于「没有执行体」(派遣走 Supervisor 派遣 + 按派遣现铸的 worker 票面),在自检里就说清,别等踩雷时炸栈回溯。
+    const runnerBackends = extEntries.filter((e) => e.enabled && (e.permissions ?? DEFAULT_PLUGIN_PERMISSIONS).includes("exec")).map((e) => e.name ?? e.module);
+    row("  runner 后端", runnerBackends.length ? runnerBackends.join(", ") : "无 exec 权限插件 ⇒ Runner 后端面为空(runner health|list 与 fn 面不可用);执行体走 Supervisor 派遣,不受影响");
     // issue#121 过期插件行(对齐 skills 的 update 体验):对照市场元数据;市场不可达=跳过+告警不崩(magpie 语义)。
     try {
       const { rows: stale } = await outdatedPlugins({ stateDir, limits: { timeoutMs: 5000 } });

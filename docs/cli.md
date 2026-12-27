@@ -113,7 +113,7 @@ key=逻辑路径（S3 语义，拒绝 `../` 与绝对路径）；本地后端上
 | `cospi submit --exec human "<任务>"` | 人执行体（提交即 waiting_human，回执即交付） |
 | `cospi acp` | ACP v1 stdio 薄通道适配器(本机 IDE/Agent 接入,#67;仅本机回环) |
 | `cospi tui [--once|--send 文本]` | **全屏 TUI**（工单/用量/聊天三视图,Tab 切换、↑↓ 滚动、i 聊天、q 退出;非 TTY 出单帧可管道） |
-| `cospi runner health\|list` / `cospi fn list\|run\|deploy\|invoke\|remove` | L2 轻量算力与固化函数（平台中立 Runner，#64；后端插件经 marketplace 安装，厂商 CLI 已移除） |
+| `cospi runner health\|list` / `cospi fn list\|run\|deploy\|invoke\|remove` | L2 轻量算力与固化函数（平台中立 Runner，#64；后端插件经 marketplace 安装，厂商 CLI 已移除）。**前置：已装载声明 `exec` 权限的 Runner 后端插件**——三个模板默认都不声明 `exec`，所以这两条在默认实例上返回空面而非报错（`cospi doctor` 的 `runner 后端` 行报状态）。空 Runner 面 ≠ 没有执行体：派遣走 Supervisor + 按派遣现铸的 worker 票面 |
 
 ## 插件管理
 

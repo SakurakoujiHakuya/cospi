@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ArchiveError, readArchive, writeAtomic } from "./paths.ts";
 import { resolveRuntime, type RuntimeContext } from "./runtime.ts";
-import { findSecretLeaks, isSensitivePath, type SecretVault } from "./secrets.ts"; // issue#42:敏感文件/凭据判定唯一真源,不在这里另立清单
+import { findSecretLeaks, isSensitivePath, isRuntimeArtifactName, type SecretVault } from "./secrets.ts"; // issue#42:敏感文件/凭据判定唯一真源,不在这里另立清单
 
 const MAX_GIT_OUTPUT = 256 * 1024 * 1024;
 
@@ -236,6 +236,28 @@ function driftPatches(dir: string, scopePaths: string[]): { full: string; clean:
   } finally {
     rmSync(idx, { force: true });
   }
+}
+
+/**
+ * 工作树里「敏感名状 / 运行期产物,且没被 `.gitignore` 覆盖」的文件(issue#243)。
+ * `git ls-files --cached --others --exclude-standard` 一条命令 = 跟踪区 ∪ 未被忽略的新增 ⇒ 两种漏法都抓得到:
+ * 已进历史的敏感件(跟踪区里躺着 `principals.json`)与裸奔的新增(名单没覆盖 ⇒ `git add -A` 会把它带走)。
+ * 与 #88 的巡检清单**不共用口径**:那条问「这次改动碰了什么」,这条问「树里正躺着什么」,
+ * 所以未改动但已被跟踪的敏感件照样算。不是 git 仓 / 没有 git ⇒ 空清单(探针没有可断言的对象,不算故障)。
+ */
+export function checkUnignoredSecrets(dir: string): string[] {
+  let raw: string;
+  try {
+    raw = execFileSync("git", ["-C", dir, "ls-files", "--cached", "--others", "--exclude-standard"], {
+      encoding: "utf8",
+      maxBuffer: MAX_GIT_OUTPUT,
+    });
+  } catch {
+    return [];
+  }
+  return raw
+    .split("\n")
+    .filter((p) => p !== "" && (isSensitivePath(p) || isRuntimeArtifactName(p.split("/").pop() ?? p)));
 }
 
 /** 漂移取样:git 跟踪区变脏 + 未被忽略的新增(`??`),清单严格吃 .gitignore(issue#88);diff 摘要截断限长。 */

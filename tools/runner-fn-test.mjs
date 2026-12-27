@@ -4,6 +4,7 @@
 //  ③ deploy → invoke → remove 全生命周期 + 多 Runner 按名路由;
 //  ④ 安全硬闸:明文密钥/非法 allowHosts/entry 越界 fail-closed,违规函数不登记不执行;
 //  ⑤ 主仓无 cf/runner、cfworker、cospi cf(静态核对,#64 清理面)。
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -130,5 +131,34 @@ ok(!readFileSync(resolve("packages/cli/src/main.ts"), "utf8").includes('case "cf
 }
 engine.db.$client.close();
 rmSync(home, { recursive: true, force: true });
+
+// ---- ⑦ issue#249:空 Runner 面三种成因 = 一行可行动指引 + 退出码 1(不再抛未捕获异常) ----
+// 旧实现在 ②③ 都喊「plugins.json 缺失或为空」——与盘上事实相反(文件在、条目齐全),还把异常冒到顶层。
+{
+  const cli = resolve("packages/cli/src/main.ts");
+  const face = mkdtempSync(join(tmpdir(), "cospi-runner-face-"));
+  const run = (args) => spawnSync(process.execPath, [cli, ...args], { env: { ...process.env, COSPI_HOME: face }, encoding: "utf8" });
+  const out = (r) => `${r.stdout ?? ""}${r.stderr ?? ""}`;
+
+  let r = run(["runner", "health"]);
+  ok(r.status === 1 && /缺 .*plugins\.json/.test(out(r)), "① 真缺 plugins.json ⇒ 报「缺文件」+ 退出码 1");
+
+  writeFileSync(join(face, "plugins.json"), JSON.stringify([{ module: "plugins/webapp.ts", name: "webapp", enabled: true, permissions: ["channel", "http"] }]));
+  r = run(["runner", "list"]);
+  ok(r.status === 1 && /没有一个「启用且声明 exec 权限」/.test(out(r)) && !/缺失或为空/.test(out(r)), "② 零 exec 声明(模板默认态)⇒ 说清是默认态,不谎称文件缺失");
+
+  writeFileSync(join(face, "plugins.json"), JSON.stringify([{ module: "plugins/ghost.ts", name: "ghost", enabled: true, permissions: ["exec"] }]));
+  r = run(["runner", "health"]);
+  ok(r.status === 1 && /无 Runner 后端/.test(out(r)) && !/缺失或为空/.test(out(r)), "③ 声明了 exec 但装载数 0 ⇒ 给成因与出路,不谎称文件缺失");
+  ok(!/at withRunners|Uncaught|UnhandledPromiseRejection/.test(out(r)), "③ 栈回溯不再冒到顶层(runner list 与 health 共用 withRunners)");
+
+  // 正例:装了真 Runner 后端 ⇒ 面不为空,两条命令照常出结果(证明 ①②③ 不是把整条命令一起废掉)
+  writeFileSync(join(face, "plug.ts"), 'export default function setup(api) { api.exec({ name: "mock", capabilities: ["ephemeral"], health: async () => ({ ok: true, detail: "mock ok" }), run: async () => ({ ok: true, output: "x" }) }); }\n');
+  writeFileSync(join(face, "plugins.json"), JSON.stringify([{ module: "plug.ts", name: "mock", enabled: true, permissions: ["exec"] }]));
+  r = run(["runner", "health"]);
+  ok(r.status === 0 && /mock\s+DOWN|mock\s+ok/.test(out(r)), `正例:有 Runner 后端时照常出结果(${r.status})`);
+  rmSync(face, { recursive: true, force: true });
+}
+
 console.log(fails ? `runner-fn-test: ${fails} 处失败` : "runner-fn-test: OK");
 if (fails) process.exit(1);

@@ -64,7 +64,7 @@ export {
 } from "./resolver.ts";
 // issue#87 A7②:daemon 运行日志流可插拔出库(LogSink 契约 + fan-out 管线:统一脱敏/失败退避/丢弃计数)
 export { LogSinkHub, type LogSink, type LogSinkHubOptions, type SinkStats } from "./logsink.ts";
-export { resolveSecrets, hasInlineSecrets, isSensitivePath, isSensitiveFileName, isTemplateConfigPath, findSecretText, redactSecrets, payloadLeaks, payloadLeakNames, SecretVault, TEMPLATE_CONFIG_NAMES, type RedactResult } from "./secrets.ts";
+export { resolveSecrets, hasInlineSecrets, isSensitivePath, isSensitiveFileName, isTemplateConfigPath, findSecretText, redactSecrets, payloadLeaks, payloadLeakNames, SecretVault, TEMPLATE_CONFIG_NAMES, SENSITIVE_GLOBS, RUNTIME_ARTIFACT_GLOBS, isRuntimeArtifactName, type RedactResult } from "./secrets.ts";
 
 // issue#101 插件 env 声明与 scope 管理(键形/引用解析/过期判定/清单聚合纯函数面;值照旧零明文出口)
 export { ENV_NAME_RE, SECRET_ENV_HINT, ENV_EXPIRING_LEAD_MS, envExpired, envKeyFor, envDeclKey, envDeclKeys, parseEnvKeyName, envSpaceOf, envRefName, envKeysFor, envDeclsOf, envGet, envDeclIssues, parseEnvExpiry, envEntries } from "./envdecl.ts";
@@ -124,7 +124,7 @@ export { PERMISSIONS, DEFAULT_PLUGIN_PERMISSIONS, validatePermissions, type Perm
 export { checkAssetStamp, PURE_HOST, AssetStampError, type AssetStamp, type AssetGate, type EngineHost } from "./host.ts";
 
 // ---- issue#34 运行期零变更守卫 + 被忽略文件面板 ----
-export { createDriftGuard, enumerateIgnored, classifyIgnored, resolveIgnoredPath, IGNORED_CATEGORIES } from "./drift.ts";
+export { createDriftGuard, enumerateIgnored, classifyIgnored, resolveIgnoredPath, checkUnignoredSecrets, IGNORED_CATEGORIES } from "./drift.ts";
 export type { DriftEngine, DriftGuard, DriftGuardOptions, DriftMode, DriftPreserve, DriftArchive, DriftFileChange, DriftSnapshot, DriftScanResult, DriftPatchResult, DriftPropose, DriftProposeInput, DriftProposeResult, IgnoredFile, IgnoredCategory, IgnoredCategoryTotal, IgnoredListing, IgnoredOptions } from "./drift.ts";
 // issue#122 场景路由组①:config/routes.json 场景表 + 解析器(纯函数,零宿主导入;档位词表单一真源)
 export { MODEL_CLASSES, SCENE_ROUTINGS, BYPASS_SCENE, isModelClass, parseRoutes, sceneOf, sceneChainOf, sceneBudgetOf, resolveSceneName, resolveRoute } from "./routes.ts";

@@ -10,7 +10,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { createRequire } from "node:module";
 import { ensureGwConfig } from "@cospi/modelgw";
-import { ensureRuntime, writeAtomic, PathGuard } from "@cospi/core";
+import { ensureRuntime, writeAtomic, PathGuard, SENSITIVE_GLOBS, RUNTIME_ARTIFACT_GLOBS, TEMPLATE_CONFIG_NAMES } from "@cospi/core";
 import { MANIFEST_NAME, TOP_LEVEL_WHITELIST, buildManifest, type CreateManifest } from "./manifest.ts";
 
 export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
@@ -25,11 +25,21 @@ export const ownerGrant = (owner: string) => ({
   note: "create 默认 owner 白名单(issue#157:默认 deny,撤销即收紧)",
 });
 
-/** issue#21(c) pre-commit 审计 hook 主体:跑 cospi audit(纯读);工具未装=引导态跳过但出声,绝不假 clean。 */
+/**
+ * issue#21(c) pre-commit 审计 hook 主体:跑 cospi audit(纯读);工具未装 = 引导态跳过但出声,绝不假 clean。
+ * issue#242 补的两道:① 没有 cospi 时仍跑一遍**文件名**闸(清单派生自 `@cospi/core` 的 `SENSITIVE_GLOBS`,
+ * 与 `.gitignore` 同源 ⇒ 判定面加一条,提交面自动跟上,不再各漂一半);② `COSPI_AUDIT_STRICT=1` 把「cospi
+ * 缺席」也算失败,给 CI 一个零漏开关。模板三件(`.env.example` 这类)按名豁免,与 `isSensitivePath` 同口径。
+ */
+const SECRET_NAME_GLOBS = [...new Set([...SENSITIVE_GLOBS, ...RUNTIME_ARTIFACT_GLOBS])].join(" ");
+
 export const PRE_COMMIT_HOOK = [
   "#!/bin/sh",
   "# issue#21:授权/资源真源审计(纯读,随 @cospi/cli 交付)——悬空授权 / 暂存删资源 / 缺真源清单即拦提交。",
+  "# issue#242:没有 cospi 不等于没有防线 —— 兜底跑一遍文件名闸(清单与 .gitignore 同源,改判定面即改这里)。",
+  "# 要 CI 零漏:COSPI_AUDIT_STRICT=1(那时 cospi audit 缺席也算失败)。",
   'root="$(dirname "$0")/.."',
+  `SECRET_GLOBS='${SECRET_NAME_GLOBS}'`,
   "audit() {",
   '  out="$("$@" 2>&1)"; rc=$?',
   "  case \"$out\" in",
@@ -40,7 +50,18 @@ export const PRE_COMMIT_HOOK = [
   "}",
   'if [ -x "$root/node_modules/.bin/cospi" ]; then audit "$root/node_modules/.bin/cospi" audit; fi',
   "if command -v cospi >/dev/null 2>&1; then audit cospi audit; fi",
-  'echo "grant-audit: SKIPPED — cospi audit 未安装(引导态跳过,pm install 后提交即受审计;审计跑起来后缺清单照样报错)" >&2',
+  'echo "grant-audit: SKIPPED — cospi audit 未安装(引导态跳过,pm install 后提交即受审计;COSPI_AUDIT_STRICT=1 则拒提交)" >&2',
+  "# 兜底名字闸:按暂存区文件名比对清单(纯 shell,零依赖 ⇒ 引导态/CI 没有 node_modules 也拦得住)。",
+  'hit=""',
+  "for f in $(git diff --cached --name-only --diff-filter=ACMR); do",
+  '  b="$(basename -- "$f")"',
+  `  case "$b" in ${TEMPLATE_CONFIG_NAMES.join("|")}) continue ;; esac`,
+  '  for p in $SECRET_GLOBS; do',
+  '    case "$b" in $p) hit="$hit $f"; break ;; esac',
+  "  done",
+  "done",
+  'if [ -n "$hit" ]; then echo "grant-audit: BLOCKED — 敏感文件进暂存区:$hit(密钥/凭据文件不进 git,改走 env: 引用或面板授权面)" >&2; exit 1; fi',
+  '[ "$COSPI_AUDIT_STRICT" = 1 ] && exit 1',
   "exit 0",
   "",
 ].join("\n");
@@ -560,7 +581,9 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
   } else kept.push(".githooks/pre-commit");
   write(
     ".gitignore",
-    // issue#42:密钥形态一律不进 git。.env 全家桶默认忽略,模板三件反向放行(文件名可入库,内容仍由 cospi audit 扫密钥特征)。
+    // issue#42/#242:这份清单**派生**自 @cospi/core 的敏感文件清单,不再手抄。手抄那份漏了
+    // principals.json / oauth.json / credentials.json(还有实例根的 daemon.log / write.lock)⇒ 引导态与 CI
+    // 的提交面等于零防线。模板三件反向放行:文件名可入库,内容仍由 cospi audit 扫密钥特征。
     [
       "runtime/",
       "node_modules/",
@@ -568,21 +591,9 @@ export function scaffoldRepo(target: string, opts: ScaffoldOpts): ScaffoldResult
       "assets/",
       "sessions/",
       "logs/",
-      "cospi.db",
-      "cospi.db-*",
-      "daemon.secret",
-      "*.secret",
-      "daemon.pid",
-      ".env",
-      ".env.*",
-      "!.env.example",
-      "!.env.sample",
-      "!.env.template",
-      "*.pem",
-      "*.key",
-      ".npmrc",
-      ".netrc",
-      ".pypirc",
+      ...SENSITIVE_GLOBS,
+      ...RUNTIME_ARTIFACT_GLOBS,
+      ...TEMPLATE_CONFIG_NAMES.map((n) => `!${n}`),
     ].join("\n") + "\n",
   );
   // issue#79 版本锚:内容=engines(>=23.6)所在大版本——fnm/mise/Volta 全认,零新概念;

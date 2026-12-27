@@ -111,7 +111,7 @@ Keys are logical paths (S3 semantics; `../` and absolute paths rejected); locall
 | `cospi submit --exec human "<task>"` | Human executor (submit = `waiting_human`; the reply delivers) |
 | `cospi acp` | ACP v1 stdio thin adapter for local IDE/agent access (loopback only) |
 | `cospi tui [--once\|--send text]` | Full-screen TUI (tickets/usage/chat views; `--once` for non-TTY single frame) |
-| `cospi runner health\|list` / `cospi fn list\|run\|deploy\|invoke\|remove` | L2 lightweight compute and frozen functions (platform-neutral; backends are marketplace plugins) |
+| `cospi runner health\|list` / `cospi fn list\|run\|deploy\|invoke\|remove` | L2 lightweight compute and frozen functions (platform-neutral; backends are marketplace plugins). **Precondition: a loaded Runner-backend plugin declaring the `exec` permission** — no template declares it by default, so both return an empty face instead of failing (`cospi doctor`'s `runner 后端` row reports the state). An empty Runner face is not "no executor": dispatch goes through Supervisor plus per-dispatch worker tickets |
 
 ## Plugin management
 

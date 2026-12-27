@@ -58,34 +58,50 @@ export function hasInlineSecrets(cfg: unknown, fields = ["key", "token", "secret
   return walk(cfg);
 }
 
-/**
- * 敏感文件判定唯一真源(issue#42):文件名形态,不给内容/内容扫描另立一份清单。
- * 面板预览下载(/tail、/download)、备份打包、提交审计、进化流补丁都要复用这一份——
- * 各处手写副本必然漏项(.env 系列与 .npmrc 这类就是这么漏掉的)。
- */
-
 /** 模板类文件名:文件名本身放行(常态不含真凭据),但内容仍要过 findSecretText。 */
 export const TEMPLATE_CONFIG_NAMES: readonly string[] = [".env.example", ".env.sample", ".env.template"];
 
-const SENSITIVE_NAME_RES: RegExp[] = [
-  /^\.env(\..+)?$/, // .env / .env.local / .env.production…(模板三件按名放行,见 TEMPLATE_CONFIG_NAMES)
-  /^\.npmrc$/,
-  /^\.netrc$/,
-  /^\.pypirc$/,
-  /\.secret$/, // 含 daemon.secret
-  /^principals\.json$/,
-  /^oauth\.json$/,
-  /^credentials\.json$/,
-  /^id_(rsa|dsa|ecdsa|ed25519)$/,
-  /\.(pem|key|p12|pfx|jks|keystore|kdbx)$/,
-  /^cospi\.db(\-.+)?$/, // 原始库文件与其 -wal/-shm/-journal 伴生件
+/**
+ * 敏感文件清单唯一真源(issue#42 判定面 / #242 提交面 / #243 清单一致性面共用这一份)。
+ * 一条目一行、两列同源:`re` = 运行时判定;`globs` = 同一条目在 `.gitignore` 里的等价写法。
+ *
+ * 为什么要 `globs` 这一列:脚手架生成的 `.gitignore` 过去**手抄**这份清单,抄漏的 `principals.json` /
+ * `oauth.json` / `credentials.json` 就是 #242 的现场(引导态与 CI 的提交面因此零防线)。加一条判定 = 加一行,
+ * 忽略面自动跟上 ⇒ 「什么算密钥文件」与「`.gitignore` 忽略什么」从此读同一张表,不会再各漂一半。
+ */
+const SENSITIVE_PATTERNS: readonly { globs: readonly string[]; re: RegExp }[] = [
+  { globs: [".env", ".env.*"], re: /^\.env(\..+)?$/ }, // .env / .env.local / .env.production…(模板三件按名放行,见 TEMPLATE_CONFIG_NAMES)
+  { globs: [".npmrc"], re: /^\.npmrc$/ },
+  { globs: [".netrc"], re: /^\.netrc$/ },
+  { globs: [".pypirc"], re: /^\.pypirc$/ },
+  { globs: ["*.secret"], re: /\.secret$/ }, // 含 daemon.secret
+  { globs: ["principals.json"], re: /^principals\.json$/ },
+  { globs: ["oauth.json"], re: /^oauth\.json$/ },
+  { globs: ["credentials.json"], re: /^credentials\.json$/ },
+  { globs: ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"], re: /^id_(rsa|dsa|ecdsa|ed25519)$/ },
+  { globs: ["*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx"], re: /\.(pem|key|p12|pfx|jks|keystore|kdbx)$/ },
+  { globs: ["cospi.db", "cospi.db-*"], re: /^cospi\.db(\-.+)?$/ }, // 原始库文件与其 -wal/-shm/-journal 伴生件
 ];
+
+/**
+ * 清单本体(#243):`.gitignore` 派生与「清单一致性」探针都从这里取,不再各抄一份副本。
+ * 与 `SENSITIVE_PATTERNS` 同源 ⇒ 文档/脚手架/探针要引用清单时引用这份,不重抄。
+ */
+export const SENSITIVE_GLOBS: readonly string[] = SENSITIVE_PATTERNS.flatMap((p) => [...p.globs]);
+
+/** 运行期产物(#242):落实例根的日志与写锁,与「runtime 三区不进 git」同口径 ⇒ 一并进 `.gitignore`。 */
+export const RUNTIME_ARTIFACT_GLOBS: readonly string[] = ["daemon.log", "daemon.pid", "write.lock"];
+
+/** 文件名是否属运行期产物(不是凭据,但同样不许进 git;#242 的第二个漏面)。 */
+export function isRuntimeArtifactName(name: string): boolean {
+  return RUNTIME_ARTIFACT_GLOBS.includes(name.replace(/\\/g, "/").split("/").pop() ?? name);
+}
 
 /** 文件名是否属敏感面(模板类 .env 变体除外——它们按名放行,由内容扫描兜底)。 */
 export function isSensitiveFileName(name: string): boolean {
   const base = name.replace(/\\/g, "/").split("/").pop() ?? name;
   if (TEMPLATE_CONFIG_NAMES.includes(base)) return false;
-  return SENSITIVE_NAME_RES.some((re) => re.test(base));
+  return SENSITIVE_PATTERNS.some((p) => p.re.test(base));
 }
 
 /** 逻辑/相对/绝对路径统一入口:取末段文件名判定,斜杠两种写法都吃。 */

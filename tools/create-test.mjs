@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import assert from "node:assert";
-import { PathGuard, PathEscapeError, AssetStampError, assertLogicalPath, finalizeTicket, assetManifestStamp, checkAssetStamp, ensureRuntime, RESIDENT_DIRS, Grants, openDb } from "../packages/core/src/index.ts";
+import { PathGuard, PathEscapeError, AssetStampError, assertLogicalPath, finalizeTicket, assetManifestStamp, checkAssetStamp, ensureRuntime, RESIDENT_DIRS, Grants, openDb, SENSITIVE_GLOBS, RUNTIME_ARTIFACT_GLOBS } from "../packages/core/src/index.ts";
 import { readManifest, resolveStateDir, MANIFEST_NAME, TOP_LEVEL_WHITELIST } from "../packages/cli/src/manifest.ts";
 import { RepoFs } from "../packages/repofs/src/index.ts";
 import { applyManagedFiles } from "../packages/cli/src/scaffold.ts";
@@ -24,7 +24,9 @@ const home = join(sandbox, "workspace");
   assert.deepEqual([...m.topLevel].sort(), [...TOP_LEVEL_WHITELIST].sort(), "manifest 顶层白名单写死");
   const ig = readFileSync(join(home, ".gitignore"), "utf8");
   assert.ok(ig.includes("runtime/"), "runtime 不进 git");
-  assert.ok(ig.includes("daemon.secret"), "密钥不进 git");
+  // issue#242:.gitignore 的密钥面派生自 @cospi/core 的清单 ⇒ 逐条比对整份清单,不再只点一个文件名。
+  // 过去这里只查 `daemon.secret` 一个字面量,所以抄漏 principals.json/oauth.json/credentials.json 时照样绿。
+  for (const g of [...SENSITIVE_GLOBS, ...RUNTIME_ARTIFACT_GLOBS]) assert.ok(ig.includes(g), `密钥/运行期产物不进 git: ${g}`);
   assert.ok(existsSync(join(home, ".git")), "assets root 应 git 化");
   for (const d of RESIDENT_DIRS) assert.ok(existsSync(join(home, "runtime", d)), `runtime 常驻区 ${d}`);
   assert.ok(existsSync(join(home, "runtime", "worktrees")) && existsSync(join(home, "runtime", "tmp")), "runtime 三区就绪");
