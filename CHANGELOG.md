@@ -451,3 +451,8 @@
 - #233 AG-UI 信封 ②：会话与投递标识层级（sessionKey · docId · turn_ref · once_key）+ 429 与幂等面
 - #232 [design] 会话型幂等/流式/降级标识层级(撤销:4 测试链/2 主链/21 id/20 平台名/AG-UI-compatible 均为假想)
 - #231 [design] AG-UI 信封支持 ①：channel 对接三面契约 + 测试链登记（子包 vs 内置）
+
+## [0.8.12] - 2026-12-27
+
+### 变更(issues)
+ 无关联 issue
