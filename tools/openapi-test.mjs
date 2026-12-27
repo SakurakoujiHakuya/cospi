@@ -85,7 +85,7 @@ const serve = async (auth) => {
   return { s, engine, base: `http://127.0.0.1:${s.address().port}` };
 };
 {
-  const auth = makeAuthGate(undefined, () => ({
+  const auth = makeAuthGate(() => [], () => ({
     "chat-tok": { user: "alice", scope: "chat" },
     "admin-tok": { user: "root", scope: "admin" },
   }));

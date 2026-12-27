@@ -61,7 +61,7 @@ writeFileSync(join(state, "principals.json"), JSON.stringify({
   "caller-panel": { user: "eve", scope: "panel" },
 }, null, 2));
 
-const auth = makeAuthGate(undefined, () => readPrincipals(state));
+const auth = makeAuthGate(() => [], () => readPrincipals(state));
 const s = createGwServer({
   config: { aliases: {} },
   reload: () => ({ aliases: {} }),

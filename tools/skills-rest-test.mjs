@@ -52,7 +52,7 @@ const srv = createGwServer({
   config: { aliases: {} },
   reload: () => ({ aliases: {} }),
   recordLedger: () => {},
-  auth: makeAuthGate("legacy-tok", () => ({
+  auth: makeAuthGate(() => ["legacy-tok"], () => ({
     "alice-tok": { user: "alice", scope: "chat" },
     "root-tok": { user: "root", scope: "admin" },
   })),

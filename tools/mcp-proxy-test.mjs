@@ -168,7 +168,7 @@ const call = async (path, opts = {}) => {
   grants5.grant("person:w1", "mcp:up", "use"); // 主体键=person:<user>(与主链 `person:alice` 同形制;裸 user 查不到=404)
   const resolver5 = new ResourceResolver(grants5);
   const asg = engine5.submit({ text: "母票", user: "w1", channel: "cli" });
-  const gate = makeAuthGate(undefined, () => ({
+  const gate = makeAuthGate(() => [], () => ({
     "wk-tok": { user: "w1", scope: "worker", assignment: asg.assignmentId },
     "panel-tok": { user: "viewer", scope: "panel" },
   }));

@@ -69,7 +69,7 @@ const server = createGwServer({
   },
   reload: () => ({ aliases: {} }),
   recordLedger: (rec) => engine.recordLedger(rec),
-  auth: makeAuthGate(undefined, () => ({
+  auth: makeAuthGate(() => [], () => ({
     "admin-tok": { user: "root", scope: "admin" },
     "chat-tok": { user: "alice", scope: "chat" },
     "panel-tok": { user: "viewer", scope: "panel" },

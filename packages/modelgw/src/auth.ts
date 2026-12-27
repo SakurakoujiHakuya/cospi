@@ -38,14 +38,17 @@ export interface AuthGate {
  * - GET /v1/auth/check {required, ok, user?} 无鉴权(bootstrap 用,不回显 token)
  */
 export function makeAuthGate(
-  token: string | undefined,
+  /**
+   * 主钥匙(#246):本机唯一的「管理档」凭据供给口,替代过去的 `token`(COSPI_TOKEN)+ `localSecret`(daemon.secret)
+   * 两条同义源——它们命中后返回的本来就是同一个身份。传**供给口**而不是值:`required` 与 `resolve`
+   * 各只问 1 次「这是主钥匙吗」,而不是各问 2 次。
+   */
+  masterKeys: () => readonly string[],
   principals: () => Record<string, PrincipalDef> = () => ({}),
   oauth: {
     config: () => OAuthConfig | undefined;
     identityOf: (sub: string, autoProject: boolean) => { user: string; scope: "chat" | "admin" } | null;
   } = { config: () => undefined, identityOf: () => null },
-  /** 本地凭据(daemon.secret,每启生成 0600):同机其他用户进程读不到——闸必开的根基(§49)。 */
-  localSecret?: string,
 ): AuthGate {
   const cookieName = "cospi_token=";
   const present = (req: Request): string | undefined => {
@@ -59,8 +62,7 @@ export function makeAuthGate(
     timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
   const resolve = (t: string | undefined): Principal | undefined => {
     if (!t) return undefined;
-    if (token && eqSafe(t, token)) return { user: "local", scope: "admin", legacy: true };
-    if (localSecret && eqSafe(t, localSecret)) return { user: "local", scope: "admin", legacy: true };
+    if (masterKeys().some((k) => !!k && eqSafe(t, k))) return { user: "local", scope: "admin", legacy: true };
     const def = principals()[t];
     if (def) {
       // issue#119 TTL 三态之一:过期票=401(fail-closed,不给旧票兜底)。
@@ -82,8 +84,9 @@ export function makeAuthGate(
   return {
     get required() {
       const cfg = oauth.config();
-      // 有本地密钥即必验:同机任意进程不再裸进(§49);显式构造无任何凭据才保持开放(测试/嵌入方自担)。
-      return (localSecret !== undefined && localSecret !== "") || (token !== undefined && token !== "") || Object.keys(principals()).length > 0 || (!!cfg && !!(cfg.secret || cfg.public_key_pem));
+      // 有主钥匙即必验:同机任意进程不再裸进(§49);显式构造无任何凭据才保持开放(测试/嵌入方自担)。
+      // 供给口给的是**名单**不是单个值 ⇒ 空串/undefined 算「没有主钥匙」,不能让 [undefined] 把闸门从开放翻成必验。
+      return masterKeys().some((k) => !!k) || Object.keys(principals()).length > 0 || (!!cfg && !!(cfg.secret || cfg.public_key_pem));
     },
     async check(req, url): Promise<Response | null> {
       // issue#161:CSRF/Origin 防线——带 Origin 头的写请求必须同源(跨源写一律 403);无 Origin 头(CLI/服务间)=放行。

@@ -43,7 +43,7 @@ const srv = createGwServer({
   config: cfg,
   reload: () => cfg,
   recordLedger: () => {},
-  auth: makeAuthGate("root-tok", principals),
+  auth: makeAuthGate(() => ["root-tok"], principals),
   admin: async (req, res, url) => handlePasskey(req, res, url, deps),
 });
 await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -148,7 +148,7 @@ const call = async (path, { method = "POST", token, body, origin: o = origin } =
     config: cfg,
     reload: () => cfg,
     recordLedger: () => {},
-    auth: makeAuthGate("root-tok", principals),
+    auth: makeAuthGate(() => ["root-tok"], principals),
     admin: async (req, res, url) => handlePasskey(req, res, url, depsReal),
   });
   await new Promise((r2) => srv2.listen(0, "127.0.0.1", r2));

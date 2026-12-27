@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { randomBytes } from "node:crypto";
 import { openEngine, ACCESS_FACES, WORKER_FACES, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, checkUnignoredSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel, DEFAULT_PLUGIN_PERMISSIONS } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
@@ -35,7 +34,7 @@ import { skillResourceId, skillView, skillsInventory } from "./skills.ts";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { WriteLock, withWriteLock } from "./lock.ts";
-import { issueToken, maskToken, readPrincipals, requestMode, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:doctor 的「谁能进来」与「票面申请档位」两行读同一份真源
+import { ensureMasterKey, issueToken, masterKeys, maskToken, readPrincipals, requestMode, revokeToken, rotateToken } from "./tokens.ts"; // issue#246/#247:主钥匙供给口 + doctor 的「谁能进来」两行读同一份真源
 import { alignReposTruth, gitCommit, writeReposConfig } from "./truth.ts";
 import { auditGrants } from "./audit.ts";
 import { createBackup, restoreBackup } from "./backup.ts";
@@ -202,11 +201,10 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     console.error(`cospi start 配置检查失败:${String((e as Error)?.message ?? e).slice(0, 300)}`);
     process.exit(1);
   }
-  // 本地/内部凭据(§49,issue#9 P0):每启生成 daemon.secret(0600)——只归 CLI/面板/admin,绝不下发执行体(P0-5)。
-  const secretPath = join(stateDir, "daemon.secret");
-  const localSecret = randomBytes(32).toString("hex");
-  writeFileSync(secretPath, localSecret, { mode: 0o600 });
-  chmodSync(secretPath, 0o600);
+  // 本地/内部凭据(§49,issue#9 P0;#246):主钥匙 = COSPI_TOKEN 优先,否则本机 daemon.secret(0600)。
+  // 每机 1 把、重启复用同一把 —— 旧口径每启 randomBytes(32) 重铸,手上唯一可带走的凭据就是一串重启即作废的残影。
+  // 只归 CLI/面板/admin,绝不下发执行体(P0-5)。Router/ChannelManager/Triage 的自环调用也带这把(= 现行为)。
+  const masterKey = ensureMasterKey(stateDir);
   // issue#31:执行体凭据按派遣现铸(token 绑定 assignment)——不再铸 daemon 级共享 worker 票面。
   const sandbox = process.env.COSPI_SANDBOX
     ? {
@@ -306,7 +304,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   if (!isLoopback(bindHost)) console.warn(`⚠ 监听 ${bindHost}:${config.port} 是对外暴露面(建议反代做 TLS 终止);鉴权/分权/审计包 403 语义保持`);
   const router = config.aliases.router
     ? new Router({
-        engine, db: engine.db, gwBaseUrl: `http://${apiHost}:${config.port}/v1`, alias: "router", apiKey: localSecret,
+        engine, db: engine.db, gwBaseUrl: `http://${apiHost}:${config.port}/v1`, alias: "router", apiKey: masterKey,
         // issue#123 场景路由:routes.json 存在才接线(解析顺序 显式>个人场景>purpose>default_alias;空/缺省=现行为零破坏)。
         ...(routes ? { routes, aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias } : {}),
       })
@@ -316,7 +314,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // issue#130 降级三因非静默:输出降级事件 emit output.degraded(落 domain_events 可审计 + 总线可订阅);coalesceMs 缺省 500ms。
   // issue#131 回执链:ChannelManager 直拿 engine 做引用反查+建票(入站面与事件面共用同一条闸 Engine.actionReply)。
   // #136 终稿 durable:effects 接 engine.addEffect(once_key `deliver:<ticketId>:<assignmentId>` 幂等入队,重复/重放一行)。
-  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: localSecret, emit: (type, subject, data) => engine.emit(type, subject, data), refs: engine, effects: engine });
+  const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: masterKey, emit: (type, subject, data) => engine.emit(type, subject, data), refs: engine, effects: engine });
   // #135 G1 源端接流:kernel worker 的 output.delta → 渠道实时面 adapter.stream(无实时面 → 报告仍走 notify 整份投递)。
   const stopLiveOutputs = channels.attachLiveOutputs((fn) => engine.onEvent(fn));
   // 资产生命周期(资产系统):boot 后稍后一扫,此后每日——归档/删除不靠人记。
@@ -594,10 +592,11 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     // issue#41:已知凭据不进上游。任务照常读得到 .env(工具面照常可用),
     // 但密钥本身不该顺着请求体出网——命中即拒发,错误串不含原文。
     vault: engine.vault,
-    auth: makeAuthGate(process.env.COSPI_TOKEN, principals, {
+    // issue#246:主钥匙收成 1 个供给口(过去 COSPI_TOKEN 与 daemon.secret 各问一次,命中后还是同一个身份)。
+    auth: makeAuthGate(() => masterKeys(stateDir), principals, {
       config: () => loadOauth(stateDir),
       identityOf: (sub, auto) => engine.oauthPerson(sub, auto),
-    }, localSecret),
+    }),
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       // issue#123:派发面共享同一份场景表(aliasClasses 每请求现算,热改 gw.json 的档位即时生效)。
@@ -615,7 +614,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // issue#36:周期巡检必须在监听就绪后真启动,否则运行期零变更守卫只是摆设(手动 scan 才生效)。
   driftGuard.start();
   console.log(`cospi daemon on ${bindHost}:${config.port}${config.public_url ? ` · public_url ${config.public_url}` : ""} · root ${stateDir} · recovered ${recovered}`);
-  console.log(`auth: 本地密钥 daemon.secret 生效(0600;CLI 自动携带,面板登录填该文件内容)${process.env.COSPI_TOKEN ? " · COSPI_TOKEN 共享票并行" : ""}`);
+  console.log(`auth: 主钥匙 ${masterKeys(stateDir).length} 把(0600,重启不变;CLI 自动携带,面板登录填 daemon.secret 内容)`);
   {
     const defs = principals();
     const n = Object.keys(defs).length;
@@ -632,7 +631,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   })();
   const triage = new Triage(engine, router, {
     gwBaseUrl: `http://127.0.0.1:${config.port}/v1`,
-    token: localSecret,
+    token: masterKey,
     filterAlias: triageCfg.filter_alias,
     // issue#109:api.trigger.rule 的插件分流规则与 triage.json 同判据源(角色给面,冲突同走人裁)。
     rules: [...((triageCfg.rules ?? []) as never[]), ...(pluginHost?.triggerRules() ?? [])] as never,
@@ -693,19 +692,14 @@ function workerFaceUser(): string | null {
   }
 }
 
-/** daemon 凭据(§49):COSPI_TOKEN 优先,否则读本机 daemon.secret(0600,CLI 自动携带)。worker 环境禁用=fail-closed(与 worker 工具面白名单「绝不下发执行体」同口径;合法落票口=POST /v1/tickets)。 */
+/** daemon 凭据(§49):主钥匙(§49 供给口 `masterKeys`)的首位,与鉴权闸同源。worker 环境禁用=fail-closed(与 worker 工具面白名单「绝不下发执行体」同口径;合法落票口=POST /v1/tickets)。 */
 function cliToken(): string {
   if (inWorkerEnv()) {
     console.error("worker 环境禁用 daemon 凭据(提权旁路已禁):用 worker 票调 POST /v1/tickets 落票(Bearer <worker 票面>);其余升档动作请停机走人/面板");
     process.exitCode = 1;
     return "";
   }
-  if (process.env.COSPI_TOKEN) return process.env.COSPI_TOKEN;
-  try {
-    return readFileSync(join(stateDir, "daemon.secret"), "utf8").trim();
-  } catch {
-    return "";
-  }
+  return masterKeys(stateDir)[0] ?? "";
 }
 
 async function cmdChat(text: string, flags: Record<string, string>): Promise<void> {

@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { redactSecrets } from "@cospi/core";
+import { masterKeys } from "./tokens.ts"; // issue#246:主钥匙供给口(与 CLI/闸门同源)
 
 const PROTOCOL_VERSION = 1;
 
@@ -70,15 +71,8 @@ export async function cmdAcp(flags: Record<string, string>, stateDir: string, po
     process.exitCode = 1;
     return;
   }
-  // §49 凭据:COSPI_TOKEN 优先,否则本机 daemon.secret(与 CLI 同源);缺失按空串(鉴权闸 401 面上可见)。
-  let token = process.env.COSPI_TOKEN ?? "";
-  if (!token) {
-    try {
-      token = readFileSync(join(stateDir, "daemon.secret"), "utf8").trim();
-    } catch {
-      /* 无本地凭据 */
-    }
-  }
+  // §49 凭据(#246):主钥匙 = COSPI_TOKEN 优先,否则本机 daemon.secret。与 CLI/闸门同源,不再各抄一遍取值顺序。
+  const token = masterKeys(stateDir)[0] ?? "";
   const pkg: unknown = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"));
   const agentVersion = typeof pkg === "object" && pkg !== null && "version" in pkg && typeof pkg.version === "string" ? pkg.version : "0";
   // 主体隔离(红线2):person/user/channel 只来自启动配置;客户端消息里的一切自报身份一概不采信,

@@ -79,7 +79,7 @@ async function daemon({ script = [], principals = () => ({}) } = {}) {
     },
     reload: () => ({ aliases: {} }),
     recordLedger: (rec) => engine.recordLedger(rec),
-    auth: makeAuthGate(undefined, principals, { config: () => undefined, identityOf: () => null }),
+    auth: makeAuthGate(() => [], principals, { config: () => undefined, identityOf: () => null }),
     admin: (req, res, url) => adminRouter(engine, router, req, res, url),
   });
   await new Promise((r) => server.listen(daemonPort, "127.0.0.1", r));

@@ -36,7 +36,7 @@ const server = createGwServer({
   config: { aliases: {} },
   reload: () => ({ aliases: {} }),
   recordLedger: () => {},
-  auth: makeAuthGate(undefined, () => ({
+  auth: makeAuthGate(() => [], () => ({
     "admin-tok": { user: "root", scope: "admin" },
     "chat-tok": { user: "alice", scope: "chat" },
   })),

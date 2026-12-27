@@ -70,7 +70,7 @@ const srv = createGwServer({
   },
   sceneDayCost: (s) => engine.sceneDayCost(s),
   sceneBudgetOf: (s) => sceneBudgetOf(ROUTES, s, PRINCIPALS),
-  auth: makeAuthGate("root-tok", () => PRINCIPALS),
+  auth: makeAuthGate(() => ["root-tok"], () => PRINCIPALS),
 });
 await new Promise((r) => srv.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${srv.address().port}`;

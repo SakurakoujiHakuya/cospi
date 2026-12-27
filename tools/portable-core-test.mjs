@@ -100,7 +100,7 @@ const gwFetch = createGwFetch({
   config,
   reload: () => config,
   recordLedger: (rec) => ledgerRows.push(rec),
-  auth: makeAuthGate("sekret", () => ({ ptoken: { user: "panel-user", scope: "panel" } })),
+  auth: makeAuthGate(() => ["sekret"], () => ({ ptoken: { user: "panel-user", scope: "panel" } })),
   version: "9.9.9-test",
 });
 

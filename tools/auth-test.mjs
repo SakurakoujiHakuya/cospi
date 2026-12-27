@@ -8,7 +8,7 @@ const build = (token) =>
     config: structuredClone(CFG),
     reload: () => structuredClone(CFG),
     recordLedger: () => {},
-    auth: makeAuthGate(token),
+    auth: makeAuthGate(() => [token]),
     admin: (_req, res) => (res.writeHead(200, { "content-type": "text/plain" }), res.end(ADMIN_MARKER), true),
   });
 
@@ -71,7 +71,7 @@ const serve = async (token) => {
     config: structuredClone(CFG),
     reload: () => structuredClone(CFG),
     recordLedger: () => {},
-    auth: makeAuthGate(undefined, undefined, undefined, "localsecret-xyz"),
+    auth: makeAuthGate(() => ["localsecret-xyz"]),
     admin: (_req, res) => (res.writeHead(200, { "content-type": "text/plain" }), res.end(ADMIN_MARKER), true),
   });
   await new Promise((r) => s.listen(0, "127.0.0.1", r));
@@ -93,7 +93,7 @@ const serve = async (token) => {
       config: structuredClone(cfg),
       reload: () => structuredClone(cfg),
       recordLedger: () => {},
-      auth: makeAuthGate(undefined, () => principals, undefined, "localsecret-xyz"),
+      auth: makeAuthGate(() => ["localsecret-xyz"], () => principals),
       admin: (_req, res) => (res.writeHead(200, { "content-type": "text/plain" }), res.end(ADMIN_MARKER), true),
     });
   const serve = async (principals) => {

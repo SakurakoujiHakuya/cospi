@@ -62,7 +62,7 @@ const t = engine.submit({ text: "身份票测试", user: "alice@webapp", person:
 ok(engine.getTicket(t.ticketId).person === "alice", "票面 person 持久化");
 
 // ---- L2:oauth 子 → person 闸(HS256 JWT 进 makeAuthGate) ----
-const gate = makeAuthGate(undefined, () => ({}), {
+const gate = makeAuthGate(() => [], () => ({}), {
   config: () => ({ secret: SEC }),
   identityOf: (sub, auto) => engine.oauthPerson(sub, auto),
 });

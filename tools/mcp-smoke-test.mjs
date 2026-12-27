@@ -89,7 +89,7 @@ assert(REG.length > 0, "①DESIGN §4.2 登记表可解析(工具=" + REG.join("
     config: { aliases: {} },
     reload: () => ({ aliases: {} }),
     recordLedger: () => {},
-    auth: makeAuthGate(undefined, () => ({
+    auth: makeAuthGate(() => [], () => ({
       "admin-tok": { user: "root", scope: "admin" },
       "panel-tok": { user: "viewer", scope: "panel" },
       "chat-tok": { user: "alice", scope: "chat" },

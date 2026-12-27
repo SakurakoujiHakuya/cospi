@@ -95,7 +95,7 @@ const srv = createGwServer({
   config: cfg,
   reload: () => cfg,
   recordLedger: () => {},
-  auth: makeAuthGate("root-tok", principals),
+  auth: makeAuthGate(() => ["root-tok"], principals),
   admin: (req, res, url) => adminRouter(engine, stubRouter, req, res, url),
 });
 await new Promise((r) => srv.listen(0, "127.0.0.1", r));

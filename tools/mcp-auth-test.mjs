@@ -119,7 +119,7 @@ const web = createGwServer({
   config: { aliases: {} },
   reload: () => ({ aliases: {} }),
   recordLedger: () => {},
-  auth: makeAuthGate(undefined, () => readPrincipals(stateDir)),
+  auth: makeAuthGate(() => [], () => readPrincipals(stateDir)),
   admin: (req, res, url) => adminRouter(engine, routerStub, req, res, url),
 });
 await new Promise((r) => web.listen(0, "127.0.0.1", r));

@@ -113,7 +113,7 @@ gw.close();
     config: { aliases: {} },
     reload: () => ({ aliases: {} }),
     recordLedger: () => {},
-    auth: makeAuthGate(undefined, () => ({
+    auth: makeAuthGate(() => [], () => ({
       "alice-tok": { user: "alice", scope: "chat" },
       "bob-tok": { user: "bob", scope: "chat" },
       "admin-tok": { user: "root", scope: "admin" },

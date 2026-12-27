@@ -37,7 +37,7 @@ ok(maskToken(admin.token) !== admin.token && maskToken(admin.token).endsWith(adm
   const rows = engine.db.$client.prepare("SELECT * FROM domain_events WHERE type LIKE 'token.%'").all();
   ok(rows.length === 2 && rows.some((r) => r.type === "token.issued"), `发行/轮换动作入 domain_events 可审计(${rows.length} 行)`);
 
-  const gate = makeAuthGate(undefined, () => readPrincipals(T), undefined);
+  const gate = makeAuthGate(() => [], () => readPrincipals(T));
   const mk = (tok) => new Request("http://gw.local/panel/state", { headers: { authorization: `Bearer ${tok}` } });
   const aReq = mk(admin.token);
   ok((await gate.check(aReq, new URL(aReq.url))) === null && principalOf(aReq)?.scope === "admin", "admin 票放行并挂 admin scope(全量读+审批面)");
@@ -70,7 +70,7 @@ ok(maskToken(admin.token) !== admin.token && maskToken(admin.token).endsWith(adm
 {
   rot = rotateToken(T, "u1");
   ok(!!rot && rot.event === "token.rotated" && rot.revoked === chat.token, "轮换=发新→作废旧(命中旧票全作废)");
-  const gate = makeAuthGate(undefined, () => readPrincipals(T), undefined);
+  const gate = makeAuthGate(() => [], () => readPrincipals(T));
   const old = new Request("http://gw.local/panel/state", { headers: { authorization: `Bearer ${chat.token}` } });
   ok((await gate.check(old, new URL(old.url)))?.status === 401, "旧票即刻拒(轮换天然 fail-closed)");
   const fresh = new Request("http://gw.local/panel/state", { headers: { authorization: `Bearer ${rot.token}` } });

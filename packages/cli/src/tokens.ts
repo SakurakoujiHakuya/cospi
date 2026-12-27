@@ -3,12 +3,46 @@
 // 轮换=发新→作废旧(时点切换、无停机;旧票即刻拒=天然 fail-closed),动作入 domain_events 可审计。
 // 与 daemon.secret 同哲学:凭据即身份,不建账号/OAuth 体系。
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SCOPE_RANK } from "@cospi/core";
 import type { PrincipalDef } from "@cospi/modelgw";
 
 export type TokenScope = "admin" | "panel" | "chat" | "worker";
+
+/**
+ * 主钥匙(#246):回答「这台机器认谁」的**唯一供给口** = `COSPI_TOKEN`(env 引用)+ `daemon.secret`(0600 文件)。
+ *
+ * 过去这两条分散在 4 处:闸门的 `required` 与 `resolve` 各问一次(命中后返回的还是同一个身份
+ * `{user:"local", scope:"admin", legacy:true}`),CLI 的 `cliToken()` 与 `acp.ts` 又各抄一遍
+ * 「COSPI_TOKEN 优先,否则 daemon.secret」这句话 ⇒ 「谁能进来」没有一处能答。现在 4 处问的都是这 1 个函数。
+ *
+ * 主钥匙**每机一把、重启不变**(旧口径是每启 `randomBytes(32)` 重铸 ⇒ 手上唯一可带走的凭据是一串重启即作废的
+ * 残影,用户只能 `cat daemon.secret` 抄 64 位串,或者图省事把 `host` 开成 `0.0.0.0` 裸奔)。
+ * 0600 + 在 .gitignore 清单内 ⇒ 可查但不进 git。
+ */
+export function masterKeys(stateDir: string): string[] {
+  const keys: string[] = [];
+  if (process.env.COSPI_TOKEN) keys.push(process.env.COSPI_TOKEN);
+  try {
+    const file = readFileSync(join(stateDir, "daemon.secret"), "utf8").trim();
+    if (file && file !== keys[0]) keys.push(file); // 同一把不重复计
+  } catch {
+    /* 没有 daemon.secret */
+  }
+  return keys;
+}
+
+/** 本机没有主钥匙时新建一把(重启复用同一把 ⇒ 可带到第二台设备;`COSPI_TOKEN` 在位则不另铸)。 */
+export function ensureMasterKey(stateDir: string): string {
+  const existing = masterKeys(stateDir);
+  if (existing.length > 0) return existing[0]!;
+  const fresh = randomBytes(32).toString("hex");
+  const path = join(stateDir, "daemon.secret");
+  writeFileSync(path, fresh, { mode: 0o600 });
+  chmodSync(path, 0o600); // 显式压 umask:mode 只在新建时生效,漏一次就退化成 0644
+  return fresh;
+}
 
 /** 票面生成:24B 高熵 → 48 hex,tk_ 前缀便于识别与日志脱敏。 */
 function mint(): string {

@@ -56,7 +56,7 @@ const srv = createGwServer({
   },
   sceneDayCost: (s) => engine.sceneDayCost(s),
   sceneBudgetOf: (s) => sceneBudgetOf(ROUTES, s, PRINCIPALS),
-  auth: makeAuthGate("root-tok", () => PRINCIPALS),
+  auth: makeAuthGate(() => ["root-tok"], () => PRINCIPALS),
   admin: (req, res, url) => {
     if (url.pathname === "/panel/state") {
       res.writeHead(200, { "content-type": "application/json" });

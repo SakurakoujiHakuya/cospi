@@ -77,7 +77,7 @@ async function panelCall(path, principal) {
   return { status: res.statusCode, text, json: () => JSON.parse(text) };
 }
 const cookieOf = (r) => String(r.headers["set-cookie"] ?? "").split(";")[0];
-const gate = () => makeAuthGate(undefined, () => readPrincipals(home), undefined, undefined);
+const gate = () => makeAuthGate(() => [], () => readPrincipals(home));
 const gatePass = async (cookie) => {
   const challenge = await gate().check(new Request("http://t.local/panel/state", { headers: { cookie } }), new URL("http://t.local/panel/state"));
   return challenge === null;
