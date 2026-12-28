@@ -130,8 +130,9 @@ export function visibleTo(scope: ViewScope, subject: string | null | undefined):
 /**
  * 委托**写**判定:调用方有没有被委托对 `personId` 的数据**动手**(与委托读 `holdsReadAll` 各答一次)。
  *
- * 只持 `perm:read.person:<id>` 只许读;必须另持 `perm:op.person:<id>` 才放开写(流转 / 审批回复 / 派单)。
- * 两条判定互不蕴含:有读没有写(只读观察员),有写没有读也成立(只管不动手看账)。
+ * 只持 `perm:read.person:<id>` 只许读;必须**另持 `perm:op.person:<id>` 且档位是 `use`** 才放开写
+ * (流转 / 审批回复 / 派单)。两条判定互不蕴含:有读没有写(只读观察员),有写没有读也成立(只管不动手看账);
+ * 挂在 `perm:op.person:<id>` 上的 `read` 档行同样不算写委托(它没有回答「动得了手吗」这个问题)。
  * 委托恒落到**具体的人**——资源通配行 `*` 与 `*` 通配主体都不算(见 `Grants.holdsOperation`),
  * 所以「对所有人的票都能动手」这种通配态在这里拿不到。
  *
@@ -140,7 +141,7 @@ export function visibleTo(scope: ViewScope, subject: string | null | undefined):
 export function operableTo(req: object, personId: string | null | undefined, grants?: Grants): boolean {
   const p = principalOf(req);
   if (p === undefined || grants === undefined || !personId) return false;
-  return grants.holdsOperation(p.user, personId) !== null;
+  return grants.holdsOperation(p.user, personId);
 }
 
 /**

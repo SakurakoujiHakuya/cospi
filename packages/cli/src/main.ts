@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { openEngine, ACCESS_FACES, WORKER_FACES, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, checkUnignoredSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel, DEFAULT_PLUGIN_PERMISSIONS } from "@cospi/core";
+import { openEngine, ACCESS_FACES, WORKER_FACES, envEntries, envDeclKey, envDeclsOf, envDeclIssues, parseEnvExpiry, envExpired, parseEnvKeyName, type EnvEntryView, EventBus, Scheduler, Subscriptions, decideNext, decisionSlotWarnings, Grants, ResourceResolver, importGrantsText, normalizeGrantSubject, resolveRuntime, loadResources, openDb, OtlpExporter, otlpLogsSink, LogSinkHub, resolveSecrets, hasInlineSecrets, payloadLeaks, checkUnignoredSecrets, LocalAssetStore, putFile, DEFAULT_SWEEP, sweepAndPurge, PathGuard, WorkspaceStore, finalizeTicket, ensureRuntime, writeAtomic, createDriftGuard, listFunctions, runFunction, deployFunction, removeFunction, schema, sql, eq, and, inArray, isNotNull, like, parseRoutes, sceneBudgetOf, CATEGORY_IDS, UNCATEGORIZED, categoryOf, groupByCategory, isCategory, type ScheduleStore, type SubConfig, type OtlpConfig, type TicketRow, type RoutesConfig, type OutputConfig, parseOutputConfig, listFormatsForChannel, getFormatForChannel, DEFAULT_PLUGIN_PERMISSIONS } from "@cospi/core";
 import { createGwServer, ensureGwConfig, makeAuthGate, type GwConfig, type OAuthConfig, type PrincipalDef } from "@cospi/modelgw";
 import { Supervisor } from "@cospi/kernel";
 import type { Engine } from "@cospi/core";
@@ -633,7 +633,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
     // 注意:链里混入 async 段后不能再用裸 `||`(Promise 恒真短路掉后续路由),必须逐段 await
     admin: async (req, res, url) =>
       // issue#123:派发面共享同一份场景表(aliasClasses 每请求现算,热改 gw.json 的档位即时生效)。
-      (await handleOidc(res, url, oidcDeps)) || (await handlePasskey(req, res, url, { engine, port: config.port })) || (await handleMcpProxy(req, res, url, { engine, resolver, stateDir })) || panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard, { ...(routes ? { routes } : {}), aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias }, isLoopback(bindHost)), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面 —— 末位 = 免登录面挂载判定(issue#262):绑 0.0.0.0/网卡 IP 一律不挂
+      (await handleOidc(req, res, url, oidcDeps)) || (await handlePasskey(req, res, url, { engine, port: config.port })) || (await handleMcpProxy(req, res, url, { engine, resolver, stateDir })) || panelRouter(req, res, url) || (await pluginHttp.handle(req, res, url)) || adminRouter(engine, router, req, res, url, () => workspaceStore(), driftGuard, { ...(routes ? { routes } : {}), aliasClasses: aliasClassesOf(config), defaultAlias: config.default_alias }, isLoopback(bindHost)), // issue#26(a):工作区写走 daemon 命令面(单写者);issue#34 drift 面 —— 末位 = 免登录面挂载判定(issue#262):绑 0.0.0.0/网卡 IP 一律不挂
   });
   server.on("error", (e: NodeJS.ErrnoException) => {
     if (e.code === "EADDRINUSE") {
@@ -2959,12 +2959,6 @@ async function cmdSkill(args: string[], flags: Record<string, string>): Promise<
   }
   console.error("用法: cospi skill market [--category <词>] [--search <词>]|inspect <n>|install <n>|update <n>|remove <n>|list|source [add|remove|use] [--from 源]|share <n> --to <subject> [--level read|use]|unshare <n> --to <subject>");
   process.exitCode = 1;
-}
-
-/** issue#146:授权 subject 归一(裸名→person:<名>;`@dev`→group:@dev;person:/group:/* 原样)。 */
-function normalizeGrantSubject(raw: string): string {
-  const t = raw.trim();
-  return t.startsWith("person:") || t.startsWith("group:") || t === "*" ? t : t.startsWith("@") ? `group:${t}` : `person:${t}`;
 }
 
 /** issue#146:CLI 授权面 = 同一 Grants 真源(config/grants.json 写穿 + git 提交),与 daemon/面板同一写链。

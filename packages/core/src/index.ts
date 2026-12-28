@@ -97,7 +97,7 @@ export type { Resource } from "./catalog.ts";
 // issue#97 分类词表单一真源(webview/插件/CLI/生成期共用;镜像对账见 marketplace/skills 仓 tools/validate.mjs)
 export { CATEGORY_IDS, UNCATEGORIZED, isCategory, categoryOf, groupByCategory } from "./categories.ts";
 export type { Category } from "./categories.ts";
-export { Grants, ResourceResolver, importGrantsText } from "./grants.ts";
+export { Grants, ResourceResolver, importGrantsText, normalizeGrantSubject } from "./grants.ts";
 export type { GrantLevel, GrantRow, DanglingGrant, DefaultPolicy, ResourceInput, ResourceAction, GrantsTruth, GrantsFile, GrantsFileEntry } from "./grants.ts";
 export { resolveRuntime, DURABILITY } from "./runtime.ts";
 // issue#76 四层 Storage 缝接口族(DESIGN §13):版本/部署/会话存储 + 内容取用协议;CursorStore 在 otlp。
