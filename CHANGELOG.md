@@ -555,3 +555,8 @@
 
 ### 变更(issues)
  无关联 issue
+
+## [0.8.30] - 2026-12-28
+
+### 变更(issues)
+- #282 [feat] OutputDoc 增加 doc 级 artifact 引用位，打通产物闭环
