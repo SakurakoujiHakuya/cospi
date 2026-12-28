@@ -2799,6 +2799,18 @@ export class Engine implements ActionRefLedger {
   }
 
   /**
+   * 这个外部身份**被吊销过**吗(有 `revoked_ts` 行 = 曾绑定后又解绑)。
+   *
+   * 认人有两条路径(`claim_map` 白名单 / identity 绑定),两条必须认同一份吊销账:只让绑定那条认,
+   * 「吊销」就只关掉了一半的门 ⇒ 换个入口照样登进来,吊销 = 暂停。
+   */
+  identityRevoked(provider: string, externalId: string): boolean {
+    return this.db.select({ id: schema.identity.person_id }).from(schema.identity)
+      .where(and(eq(schema.identity.provider, provider), eq(schema.identity.external_id, externalId), isNotNull(schema.identity.revoked_ts)))
+      .get() !== undefined;
+  }
+
+  /**
    * issue#258:OIDC 登录侧的 external_id → person。**按 issuer 分键**
    * (provider = `oidc:<issuer>`):同一个 `sub` 在两个 IdP 下就是两个身份,
    * 退化成只按 `sub` 查会让「换一个 IdP」等于「换一个人」。
@@ -2811,10 +2823,7 @@ export class Engine implements ActionRefLedger {
     const mapped = this.resolvePerson(provider, externalId);
     if (mapped) return { user: mapped, scope: this.personRole(mapped) === "admin" ? "admin" : "chat" };
     if (!autoCreate) return null;
-    const revoked = this.db.select({ id: schema.identity.person_id }).from(schema.identity)
-      .where(and(eq(schema.identity.provider, provider), eq(schema.identity.external_id, externalId), isNotNull(schema.identity.revoked_ts)))
-      .get();
-    if (revoked) return null;
+    if (this.identityRevoked(provider, externalId)) return null;
     const slug = externalId.toLowerCase().replace(/[^a-z0-9._-]/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 16);
     const pid = (`oidc-${slug}-${createHash("sha1").update(`${provider}:${externalId}`).digest("hex").slice(0, 8)}`).slice(0, 32);
     this.db.insert(schema.person).values({ id: pid, display: externalId, role: "user", created_ts: now() }).onConflictDoNothing().run();

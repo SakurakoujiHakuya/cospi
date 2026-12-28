@@ -53,7 +53,7 @@ export const OPENAPI_SPEC = {
         external: true,
         public: true,
         ops: ["GET /openapi.json", "POST /v1/auth", "POST /v1/auth/local", "POST /v1/auth/exchange", "POST /v1/auth/pair", "POST /v1/auth/claim", "POST /v1/auth/passkey/login/options", "POST /v1/auth/passkey/login/verify", "GET /v1/auth/check", "GET /panel", "GET /panel/login", "GET /v1/oidc/login", "GET /v1/oidc/callback"],
-        note: "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据;/panel/login 只答「这台部署开了哪些登录入口」(两个布尔,零数据,登录页据此渲染);passkey 登录两口仅 localhost(challenge 一次性+2min TTL,origin/RP 绑定);/v1/auth/local 仅环回监听存在(非环回 404,且 /panel/login 探针也不宣布它:绑非环回时探针答 local:false),换到的是 chat 档 + 绑 person 的会话票;OIDC 登录两口是「还没登录」时才走的两条,故零票可达,但 state 一次性 + PKCE + 认人 fail-closed,认不出人不发票",
+        note: "POST /v1/auth* 请求本体就是凭据(坏票/一次性票重放/过期=401);/v1/auth/check 回登录态不回显票;/panel 静态壳零数据;/panel/login 只答「这台部署开了哪些登录入口」(两个布尔,零数据,登录页据此渲染);passkey 登录两口仅 localhost(challenge 一次性+2min TTL,origin/RP 绑定);/v1/auth/local 仅环回监听存在(非环回 404,且 /panel/login 探针也不宣布它:绑非环回时探针答 local:false),换到的是 chat 档 + 绑 person 的会话票;OIDC 登录两口是「还没登录」时才走的两条,故零票可达,但 state 一次性 + 绑浏览器侧的一次性 tx cookie(回跳的 state 与本浏览器自己发起的那次对不上=401,不给 Login CSRF / 会话固定留口子)+ PKCE + 认人 fail-closed,认不出人不发票",
       },
       {
         capability: "passkey 注册/凭据管理(/v1/auth/passkey/register/*、/v1/admin/passkeys)",

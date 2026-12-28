@@ -152,6 +152,11 @@ ok(discoveryUrl("https://idp.example.com/realm").endsWith("/realm/.well-known/op
   state.discovery = META();
   const bypass = await new DiscoveryCache(deps()).resolve(REALM, { issuer: REALM, client_id: "c", static_metadata: META() });
   ok(bypass.ok && bypass.value.token_endpoint === `${BASE}/oauth/token`, "给静态元数据 ⇒ 绕过 Discovery(内网禁出网仍可用)");
+  // 静态元数据只旁路「出网取文档」,不旁路 issuer 一致性:否则把 static_metadata 指向另一个 IdP 就没人拦。
+  const wrongStatic = await new DiscoveryCache(deps()).resolve(REALM, { issuer: REALM, client_id: "c", static_metadata: META({ issuer: "https://someone-else.example.com" }) });
+  ok(!wrongStatic.ok, "静态元数据的 issuer 与配置不符 ⇒ 拒(绕 Discovery ≠ 绕 issuer)");
+  const noStaticIssuer = await new DiscoveryCache(deps()).resolve(REALM, { issuer: REALM, client_id: "c", static_metadata: META({ issuer: undefined }) });
+  ok(!noStaticIssuer.ok, "静态元数据缺 issuer ⇒ 拒(缺了就是没答「这是哪个 IdP」)");
 
   const noEgress = await new DiscoveryCache({}).resolve(REALM, { issuer: REALM, client_id: "c" });
   ok(noEgress.ok, "没有注入 fetch 时退回全局 fetch(loopback 不算出网)");
@@ -218,8 +223,11 @@ ok(discoveryUrl("https://idp.example.com/realm").endsWith("/realm/.well-known/op
   ok(!(await checkIdToken(mk("k1", {}), cfg, META(), { nonce: "n2" }, D)).ok, "nonce 与本次授权请求不符 ⇒ 拒(重放)");
   ok(!(await checkIdToken(mk("k1", { nonce: undefined }), cfg, META(), { nonce: "n1" }, D)).ok, "id_token 里没有 nonce ⇒ 拒(没有 nonce 就绑不住本次请求)");
   ok(!(await checkIdToken(mk("k1", { exp: nowS - 3600 }), cfg, META(), { nonce: "n1" }, D)).ok, "过期 id_token ⇒ 拒(60s 容差外)");
+  ok(!(await checkIdToken(mk("k1", { exp: undefined }), cfg, META(), { nonce: "n1" }, D)).ok, "缺 exp 的 id_token ⇒ 拒(缺 exp ≠ 永不过期)");
   ok(!(await checkIdToken(mk("k1", { nbf: nowS + 3600 }), cfg, META(), { nonce: "n1" }, D)).ok, "尚未生效(nbf)⇒ 拒");
   ok(!(await checkIdToken(mk("k1", { aud: "other" }), cfg, META(), { nonce: "n1" }, D)).ok, "aud 不含 client_id ⇒ 拒");
+  ok(!(await checkIdToken(mk("k1", { aud: ["cospi", "other"], azp: "other-client" }), cfg, META(), { nonce: "n1" }, D)).ok, "aud 多值而 azp 指别的客户端 ⇒ 拒(OIDC Core 3.1.3.7)");
+  ok((await checkIdToken(mk("k1", { aud: ["cospi", "other"], azp: "cospi" }), cfg, META(), { nonce: "n1" }, D)).ok, "aud 多值且 azp 就是本客户端 ⇒ 放行");
   ok(!(await checkIdToken(mk("k1", { iss: "https://elsewhere" }), cfg, META(), { nonce: "n1" }, D)).ok, "iss 与配置 issuer 不符 ⇒ 拒");
   ok(!(await checkIdToken(mk("k1", { sub: "" }), cfg, META(), { nonce: "n1" }, D)).ok, "缺 sub ⇒ 拒");
   const tampered = mk("k1", {}).split(".");
@@ -334,27 +342,38 @@ engine.ensurePerson("bob", "Bob", "user");
 /** 只喂 writeHead/end 的最小 ServerResponse 替身:登录面只用这两个方法。 */
 const fakeRes = () => ({ status: 0, headers: {}, body: "", headersSent: false, writeHead(s, h) { this.status = s; Object.assign(this.headers, h ?? {}); this.headersSent = true; }, end(b) { this.body = b ?? ""; } });
 
+/** 最小 IncomingMessage 替身:登录面只读 `headers.cookie`(回跳要拿它比本次登录事务)。 */
+const fakeReq = (headers = {}) => ({ headers });
+/** 回包里的 Set-Cookie(Node 给数组或字符串,这里一律收成一行好做正则)。 */
+const cookieOf = (res) => [].concat(res.headers["set-cookie"] ?? []).join("; ");
+
 const CFG = { issuer: REALM, client_id: "cospi", scopes: ["openid", "profile"], claim_map: { "alice@corp.com": "alice" } };
 const face = (over = {}) => ({ stateDir: dir, engine, config: () => CFG, pending: new PendingAuths(), discovery: new DiscoveryCache(), fetch: globalThis.fetch, ...over });
 
 {
   const deps = face();
   const res = fakeRes();
-  await handleOidc(res, new URL("http://127.0.0.1/v1/oidc/login?next=/panel"), deps);
+  await handleOidc(fakeReq(), res, new URL("http://127.0.0.1/v1/oidc/login?next=/panel"), deps);
   const loc = res.headers.location ?? "";
   ok(res.status === 302 && loc.includes("response_type=code") && loc.includes("code_challenge_method=S256"), "登录入口 302 去 IdP,带 code + S256");
   const q = new URL(loc).searchParams;
+  ok(/cospi_oidc_tx=/.test(cookieOf(res)), "登录入口把 state 同时发成一次性 tx cookie(回跳要带回来)");
+  // 这条回跳不是本浏览器发起的(没带自己的 tx cookie)⇒ 与自己的授权请求对不上 ⇒ 401 且不种会话身份。
+  const csrf = fakeRes();
+  await handleOidc(fakeReq(), csrf, new URL(`http://127.0.0.1/v1/oidc/callback?code=x&state=${q.get("state")}`), deps);
+  ok(csrf.status === 401 && csrf.headers["set-cookie"] === undefined, `别人递来的回跳 ⇒ 401 且不发会话 cookie(${csrf.status})`);
+  const tx = { cookie: `cospi_oidc_tx=${q.get("state")}` };
   const replay = fakeRes();
-  await handleOidc(replay, new URL(`http://127.0.0.1/v1/oidc/callback?code=x&state=${q.get("state")}`), deps);
+  await handleOidc(fakeReq(tx), replay, new URL(`http://127.0.0.1/v1/oidc/callback?code=x&state=${q.get("state")}`), deps);
   ok(replay.status === 401, `换码时 verifier 对不上 ⇒ 拒(${replay.status})`);
   const twice = fakeRes();
-  await handleOidc(twice, new URL(`http://127.0.0.1/v1/oidc/callback?code=x&state=${q.get("state")}`), deps);
+  await handleOidc(fakeReq(tx), twice, new URL(`http://127.0.0.1/v1/oidc/callback?code=x&state=${q.get("state")}`), deps);
   ok(twice.status === 401, "同一个 state 用第二次 ⇒ 拒(一次性台账)");
   const forged = fakeRes();
-  await handleOidc(forged, new URL("http://127.0.0.1/v1/oidc/callback?code=x&state=forged-state"), deps);
+  await handleOidc(fakeReq(tx), forged, new URL("http://127.0.0.1/v1/oidc/callback?code=x&state=forged-state"), deps);
   ok(forged.status === 401, "凭空造的 state ⇒ 拒");
   const open = fakeRes();
-  await handleOidc(open, new URL("http://127.0.0.1/v1/oidc/login?next=//evil.example.com"), face());
+  await handleOidc(fakeReq(), open, new URL("http://127.0.0.1/v1/oidc/login?next=//evil.example.com"), face());
   ok(open.headers.location?.includes("response_type=code") === true && !open.headers.location.includes("evil.example.com"), "next 指外站 ⇒ 回落 /panel(不开开放重定向)");
 }
 
@@ -365,29 +384,47 @@ const face = (over = {}) => ({ stateDir: dir, engine, config: () => CFG, pending
   state.discovery = META();
   const nowS = Math.floor(Date.now() / 1000);
   const mkId = (sub, nonce, over = {}) => sign(kp.privateKey, { __kid: "k1", iss: REALM, aud: "cospi", sub, nonce, exp: nowS + 60, ...over });
-  /** 走完整流程:先向台账领一个 state(带 nonce/verifier),再拿它拼回跳 URL。 */
-  const login = async (deps, sub, over = {}, label = "登录") => {
+  /**
+   * 走完整流程:先向台账领一个 state(带 nonce/verifier),再拿它拼回跳 URL。
+   * `ownTx=true`(缺省)= 这个浏览器自己发起过登录(带着自己的 tx cookie);false = 别人递来的回跳。
+   */
+  const login = async (deps, sub, over = {}, label = "登录", ownTx = true) => {
     const nonce = `n-${label}-${Math.floor(Date.now() / 1000) % 100000}`;
     const st = deps.pending.issue(nonce, createPkce().verifier, "/panel");
     state.token = { access_token: "at", id_token: mkId(sub, nonce, over) };
     const res = fakeRes();
-    await handleOidc(res, new URL(`http://127.0.0.1/v1/oidc/callback?code=c-${label}-${Math.random().toString(36).slice(2)}&state=${st}`), deps);
+    const req = fakeReq(ownTx ? { cookie: `cospi_oidc_tx=${st}` } : {});
+    await handleOidc(req, res, new URL(`http://127.0.0.1/v1/oidc/callback?code=c-${label}-${Math.random().toString(36).slice(2)}&state=${st}`), deps);
     return res;
   };
 
   const deps = face();
   const start = fakeRes();
-  await handleOidc(start, new URL("http://127.0.0.1/v1/oidc/login"), deps);
+  await handleOidc(fakeReq(), start, new URL("http://127.0.0.1/v1/oidc/login"), deps);
   ok(start.status === 302 && start.headers.location.includes("nonce="), "登录入口把 nonce 一起带去 IdP");
 
   const back = await login(deps, "alice-id", { email: "alice@corp.com" }, "happy");
-  const cookie = back.headers["set-cookie"] ?? "";
+  const cookie = cookieOf(back);
   const ticket = (cookie.match(/cospi_token=([^;]*)/) ?? [])[1] ?? "";
   ok(back.status === 302 && back.headers.location === "/panel", `回跳成功后 302 回 /panel(${back.status} ${back.body.slice(0, 90)})`);
   ok(/HttpOnly/.test(cookie) && /SameSite=Strict/.test(cookie), "会话 cookie 是 HttpOnly + SameSite=Strict");
+  ok(/Max-Age=\d+/.test(cookie) && Number(/Max-Age=(\d+)/.exec(cookie)[1]) > 0, `会话 cookie 的 Max-Age 跟票面时效同调(${cookie.slice(0, 120)})`);
+  ok(cookie.includes("cospi_oidc_tx=;"), "回跳顺手清掉一次性 tx cookie(不给同一个 state 留第二次机会)");
   const issued = readPrincipals(dir)[decodeURIComponent(ticket)];
   ok(issued?.user === "alice" && issued?.scope === "admin", `认人落回真实成员,档位跟 person.role 走(${issued?.user}/${issued?.scope})`);
   ok(!!issued?.expires_ts, "登录票带时效,不是永久凭据");
+
+  // 会话固定:state 在台账里是真的,但这条回跳不是这个浏览器发起的 ⇒ 401,一个 cookie 也不发。
+  const hijack = await login(deps, "alice-id", { email: "alice@corp.com" }, "csrf", false);
+  ok(hijack.status === 401 && hijack.headers["set-cookie"] === undefined, `没有本浏览器的 tx cookie ⇒ 401 且不发会话 cookie(${hijack.status})`);
+
+  // 缺 exp / 多值 aud 配错 azp:两条都是「把别人的票当本部署的登录凭据」,必须拒。
+  const noExp = await login(deps, "alice-id", { email: "alice@corp.com", exp: undefined }, "noexp");
+  ok(noExp.status === 401, `id_token 缺 exp ⇒ 拒(${noExp.status})`);
+  const otherAud = await login(deps, "alice-id", { email: "alice@corp.com", aud: ["cospi", "other"], azp: "other-client" }, "aud-cs");
+  ok(otherAud.status === 401, `aud 多值而 azp 指别的客户端 ⇒ 拒(${otherAud.status})`);
+  const ownAud = await login(deps, "alice-id", { email: "alice@corp.com", aud: ["cospi", "other"], azp: "cospi" }, "aud-ok");
+  ok(ownAud.status === 302, `aud 多值但 azp 就是本客户端 ⇒ 放行(${ownAud.status})`);
 
   // 没绑过 + 没开自动建人 ⇒ 拒,不给「认证过了但谁也不认识」的会话。
   const back2 = await login(face(), "stranger", {}, "nobody");
@@ -398,7 +435,7 @@ const face = (over = {}) => ({ stateDir: dir, engine, config: () => CFG, pending
   const autoUsers = [];
   for (const round of [1, 2]) {
     const back3 = await login(deps3, "fresh", {}, `auto${round}`);
-    autoUsers.push(readPrincipals(dir)[decodeURIComponent(back3.headers["set-cookie"]?.match(/cospi_token=([^;]*)/)?.[1] ?? "")]?.user);
+    autoUsers.push(readPrincipals(dir)[decodeURIComponent(cookieOf(back3).match(/cospi_token=([^;]*)/)?.[1] ?? "")]?.user);
   }
   ok(autoUsers[0] !== undefined && autoUsers[0] === autoUsers[1], `同一个 sub 两次登录复用同一个成员,不每次造新的(${autoUsers.join(" / ")})`);
   ok(engine.personRole(autoUsers[0] ?? "") === "user", "自动建出来的成员角色缺省 user(不由 claim 直接给 admin)");
@@ -410,6 +447,10 @@ const face = (over = {}) => ({ stateDir: dir, engine, config: () => CFG, pending
   engine.revokeIdentity(`oidc:${REALM}`, "ghost");
   const back5 = await login(face({ config: () => ({ ...CFG, auto_create_person: true }) }), "ghost", {}, "revoked");
   ok(back5.status === 401, `已吊销的身份不自动复活,吊销不等于暂停(${back5.status})`);
+
+  // 同一份吊销账也管住 claim_map:白名单把同一个 sub 指回 ghosty,照样 401(两条认人路径认同一份账)。
+  const bypass = await login(face({ config: () => ({ ...CFG, claim_map: { "ghost@corp.com": "ghosty" } }) }), "ghost", { email: "ghost@corp.com" }, "claimmap");
+  ok(bypass.status === 401 && bypass.headers["set-cookie"] === undefined, `claim_map 白名单不绕过吊销(${bypass.status})`);
 
   // 同一个 sub 换 issuer = 换身份:provider 里带 issuer,不退化成只按 sub 查。
   const code6 = engine.claimIssue(`oidc:${REALM}`, "same-sub");
@@ -423,10 +464,10 @@ const face = (over = {}) => ({ stateDir: dir, engine, config: () => CFG, pending
 
   // 没配 oidc.json / 拿不到元数据,都不该把登录面挂到「裸奔」。
   const noCfg = fakeRes();
-  ok((await handleOidc(noCfg, new URL("http://127.0.0.1/v1/oidc/login"), face({ config: () => undefined }))) === true && noCfg.status === 503, "没配 oidc.json ⇒ 503,不是放行");
+  ok((await handleOidc(fakeReq(), noCfg, new URL("http://127.0.0.1/v1/oidc/login"), face({ config: () => undefined }))) === true && noCfg.status === 503, "没配 oidc.json ⇒ 503,不是放行");
   const badMeta = fakeRes();
   state.discovery = null;
-  await handleOidc(badMeta, new URL("http://127.0.0.1/v1/oidc/login"), face());
+  await handleOidc(fakeReq(), badMeta, new URL("http://127.0.0.1/v1/oidc/login"), face());
   ok(badMeta.status === 502, "Discovery 取不到 ⇒ 502,不静默当成没配 IdP");
 }
 
