@@ -16,7 +16,7 @@ import { sanitizeReport } from "./triage.ts";
 import { candidateDue } from "./selfdev.ts";
 import { SecretVault } from "./secrets.ts";
 import { resolveActionRef, type ActionRefOutcome, type ActionRefLedger } from "./action.ts";
-import { outputRetryAfterMs } from "./output.ts";
+import { outputRetryAfterMs, deliverOnceKey, resolveDeliverTargets } from "./output.ts";
 
 export type Stage = "open" | "queued" | "working" | "waiting_exec" | "waiting_human" | "ready" | "failed" | "ended" | "reopened";
 
@@ -130,6 +130,8 @@ export interface SubmitInput {
   actionRef?: string;
   /** issue#131 回执链:本次提交烧掉的额度(元;缺省 0=不烧)。计费口径:一条引用至多记一笔,重放不重记。 */
   cost?: number;
+  /** issue#289 多目标交付清单(如 `["im:u1","email:cto","http:ops"]`);缺省=单目标(沿用 `channel`)。 */
+  deliverTargets?: string[];
 }
 
 /** issue#96 进程内执行体当轮回包(与 finishAssignment 同形;ok=false 走 #86 turn 错误态)。 */
@@ -216,6 +218,8 @@ export interface TicketRow {
   on_behalf_of: string | null;
   /** issue#131 回执链:派生本票的那条动作回执引用(可空;空=非回执建单)。 */
   action_ref: string | null;
+  /** issue#289 多目标交付清单(JSON 字符串数组;null=单目标沿用 channel)。 */
+  deliver_targets: string | null;
 }
 
 export interface AssignmentRow {
@@ -322,7 +326,7 @@ export class Engine implements ActionRefLedger {
   /** Search index over wiki/ output (<stateDir>/wiki); lazily re-syncs on every query. */
   wiki: WikiIndex;
   /** Presentation hook: called when a report lands (daemon console/SSE in M3). */
-  onReport: ((ticket: TicketRow, assignmentId: string | null) => void | Promise<void>) | undefined;
+  onReport: ((ticket: TicketRow, assignmentId: string | null, target?: string | null) => void | Promise<void>) | undefined;
   private handlers = new Map<string, Handler>();
   /** 事件总线:emit 上总线,onEvent 从总线订阅(issue#14:全系统一条总线)。 */
   readonly bus: EventBus;
@@ -355,16 +359,17 @@ export class Engine implements ActionRefLedger {
     this.on("deliver_report", async (p) => {
       const ticketId = String(p.ticketId);
       const assignmentId = typeof p.assignmentId === "string" ? p.assignmentId : null;
-      const data = { ticketId, assignmentId };
-      // issue#89 deliver 幂等:同一次派遣(ticketId+assignmentId)以「渠道确认成功」为唯一 delivered 事实——
-      // 崩溃重放/重复入队见到既有 delivered 记录即收口,绝不产生第二张卡或第二条成功记录。
-      if (this.deliveryRecorded(ticketId, assignmentId)) return;
+      const target = typeof p.target === "string" && p.target.trim() !== "" ? p.target.trim() : null;
+      const data = target ? { ticketId, assignmentId, target } : { ticketId, assignmentId };
+      // issue#89/#289 deliver 幂等:同一次派遣的每个目标 (ticketId, assignmentId, target) 独立以「渠道确认成功」为唯一 delivered 事实——
+      // 崩溃重放/重复入队见到该目标既有 delivered 记录即收口,绝不产生第二张卡或第二条成功记录,也不遮挡其他目标。
+      if (this.deliveryRecorded(ticketId, assignmentId, target)) return;
       const ticket = this.getTicket(ticketId);
       if (!ticket) return; // 票已不在:无可投递物,收口但不伪造 delivered
       this.emit("report.deliver_attempt", `ticket:${ticketId}`, data);
       try {
         // onReport 抛错=effects 队列退避重试(中危#10):IM 报告不再丢——排期由退避承担,失败留痕(含错误)。
-        await this.onReport?.(ticket, assignmentId);
+        await this.onReport?.(ticket, assignmentId, target);
       } catch (err) {
         const message = this.scrubOut(String((err as Error)?.message ?? err), "report.deliver", `ticket:${ticketId}`) ?? "";
         this.emit("report.deliver_failed", `ticket:${ticketId}`, { ...data, error: message });
@@ -375,11 +380,11 @@ export class Engine implements ActionRefLedger {
       this.emit("report.delivered", `ticket:${ticketId}`, data);
     });
     // 接线(issue#33 进化流):git 托管插件回执变更单已建(mr_created)→报告补链接,
-    // 再经原渠道回推(deliver_report→onReport→渠道 notify:im_notify 恰好一次,群聊产出隔离随 notify 执法)。
+    // 再经目标渠道回推(deliver_report→onReport→渠道 notify:im_notify 每目标恰好一次,群聊产出隔离随 notify 执法)。
     this.on("mr_created", (p) => {
       const ticketId = String(p.ticketId ?? "");
       const url = typeof p.url === "string" ? p.url : "";
-      // issue#61 纯 Git 模式回执:无托管平台单时带分支名+变更摘要,照样补报告经原渠道回推。
+      // issue#61 纯 Git 模式回执:无托管平台单时带分支名+变更摘要,照样补报告经目标渠道回推。
       const branch = typeof p.branch === "string" ? p.branch : "";
       const summary = typeof p.summary === "string" ? p.summary : "";
       const t = this.getTicket(ticketId);
@@ -387,7 +392,7 @@ export class Engine implements ActionRefLedger {
       const line = url ? `变更单: ${url}` : `变更分支: ${branch}(纯 Git,无托管单)${summary ? `\n${summary}` : ""}`;
       const report = t.report && t.report.includes(line) ? t.report : `${t.report ? `${t.report}\n` : ""}${line}`;
       this.db.update(schema.ticket).set({ report, updated_ts: now() }).where(eq(schema.ticket.id, ticketId)).run();
-      this.addEffect("deliver_report", { ticketId, assignmentId: "mr_link" }, `deliver:mr:${ticketId}`);
+      this.enqueueDeliveries(ticketId, "mr_link", t);
     });
   }
 
@@ -416,19 +421,34 @@ export class Engine implements ActionRefLedger {
     return this.handlers.delete(kind);
   }
 
-  /** issue#89:同一次派遣(ticketId+assignmentId)的 delivered 记录即送达唯一事实,重放据此幂等收口。 */
-  private deliveryRecorded(ticketId: string, assignmentId: string | null): boolean {
+  /** issue#89/#289:同一次派遣的每个目标(ticketId+assignmentId+target)的 delivered 记录即送达唯一事实,重放据此幂等收口。 */
+  private deliveryRecorded(ticketId: string, assignmentId: string | null, target: string | null = null): boolean {
     const rows = this.db.select({ data: schema.domainEvents.data }).from(schema.domainEvents)
       .where(and(eq(schema.domainEvents.type, "report.delivered"), eq(schema.domainEvents.subject, `ticket:${ticketId}`)))
       .all() as { data: string | null }[];
     return rows.some((r) => {
       try {
-        const d = JSON.parse(r.data ?? "{}") as { assignmentId?: unknown };
-        return (typeof d.assignmentId === "string" ? d.assignmentId : null) === assignmentId;
+        const d = JSON.parse(r.data ?? "{}") as { assignmentId?: unknown; target?: unknown };
+        if ((typeof d.assignmentId === "string" ? d.assignmentId : null) !== assignmentId) return false;
+        const recTarget = typeof d.target === "string" && d.target !== "" ? d.target : null;
+        return recTarget === target;
       } catch {
         return false;
       }
     });
+  }
+
+  /** issue#289 多目标投递入队:每目标独立一条 deliver_report 效果,once_key 统一为 `deliver:<ticketId>:<assignmentId>:<target>`。 */
+  private enqueueDeliveries(ticketId: string, assignmentId: string, ticket?: TicketRow | null): void {
+    const t = ticket ?? this.getTicket(ticketId);
+    const targets = t ? resolveDeliverTargets(t) : [];
+    if (targets.length === 0) {
+      this.addEffect("deliver_report", { ticketId, assignmentId }, deliverOnceKey(ticketId, assignmentId));
+      return;
+    }
+    for (const target of targets) {
+      this.addEffect("deliver_report", { ticketId, assignmentId, target }, deliverOnceKey(ticketId, assignmentId, target));
+    }
   }
 
   /** issue#25 事务内只入 outbox:domain_events 行随事务落库,总线投递压到 COMMIT 之后——ROLLBACK 连缓冲一并丢,不漏回滚事件。 */
@@ -1144,6 +1164,7 @@ export class Engine implements ActionRefLedger {
         parent_id: parent,
         sub_policy: input.subPolicy ? JSON.stringify(input.subPolicy) : null,
         on_behalf_of: onBehalf ? JSON.stringify(onBehalf) : null,
+        deliver_targets: input.deliverTargets?.length ? JSON.stringify(resolveDeliverTargets({ deliver_targets: input.deliverTargets })) : null,
       }).run();
       this.db.insert(schema.stageHistory).values({ ticket_id: ticketId, stage: "open", from_stage: null, ts: now(), note: null }).run();
       if (!noLocalWorker) {
@@ -1296,8 +1317,8 @@ export class Engine implements ActionRefLedger {
           this.emit("triage.report_unstructured", `ticket:${a.ticket_id}`, {});
         }
       }
-      // issue#89 once_key=同一次派遣至多一行:崩溃重放/重复回写复用原行,绝不二次投递。
-      if (!suppressDelivery) this.addEffect("deliver_report", { ticketId: a.ticket_id, assignmentId }, `deliver:${a.ticket_id}:${assignmentId}`);
+      // issue#89/#289 once_key=每目标同一次派遣至多一行:崩溃重放/重复回写复用原行,绝不二次投递。
+      if (!suppressDelivery) this.enqueueDeliveries(a.ticket_id, assignmentId);
     } else {
       this.setStage(a.ticket_id, "failed", error ?? "assignment failed"); // issue#41:未净化的报错会进 stage_history.note 与 stage.changed
       // issue#86 #3:turn 级错误必须成为 turn 结果/Report 数据的一部分(结果体带 error 形 {kind,message},已脱敏)——
@@ -1315,8 +1336,8 @@ export class Engine implements ActionRefLedger {
           .run();
       }
       // 错误也是结果:失败同样回流渠道(错误态卡)——此前失败分支不派 deliver_report,渠道只见静默。
-      // issue#89 once_key=同一次派遣至多一行:崩溃重放/重复回写复用原行,绝不二次投递。
-      if (!suppressDelivery) this.addEffect("deliver_report", { ticketId: a.ticket_id, assignmentId }, `deliver:${a.ticket_id}:${assignmentId}`);
+      // issue#89/#289 once_key=每目标同一次派遣至多一行:崩溃重放/重复回写复用原行,绝不二次投递。
+      if (!suppressDelivery) this.enqueueDeliveries(a.ticket_id, assignmentId);
     }
     // issue#115 票树联动:子票终态→聚合回填(全部完成才汇回);子失败→父按策略升级(waiting_human/重派)。
     const kid = this.getTicket(a.ticket_id);
@@ -3156,7 +3177,7 @@ export class Engine implements ActionRefLedger {
     artifact_links: Record<string, unknown>[];
     /** issue#236 投递账②:该票 im_notify 出站回执(渠道侧懒建,表未建=空集),500 条上限。 */
     im_notify: Record<string, unknown>[];
-    /** issue#236 投递账③:该票 effects 队列行(payload 的 ticketId/assignmentId 属本票,或 once_key=`deliver:<ticket>:<assignment>` 两段键),500 条上限。 */
+    /** issue#236/#289 投递账③:该票 effects 队列行(payload 的 ticketId/assignmentId 属本票,或 once_key=`deliver:<ticket>:<assignment>:<target>`),500 条上限。 */
     effects: Record<string, unknown>[];
   } {
     const ticket = this.getTicket(ticketId);
@@ -3224,10 +3245,10 @@ export class Engine implements ActionRefLedger {
     } catch { /* 表未建(无产物关联) */ }
     try {
       notifies = this.db
-        .select({ ticket_id: schema.imNotify.ticket_id, assignment_id: schema.imNotify.assignment_id, sent_ts: schema.imNotify.sent_ts, claim_ts: schema.imNotify.claim_ts })
+        .select({ ticket_id: schema.imNotify.ticket_id, assignment_id: schema.imNotify.assignment_id, target: schema.imNotify.target, sent_ts: schema.imNotify.sent_ts, claim_ts: schema.imNotify.claim_ts })
         .from(schema.imNotify)
         .where(eq(schema.imNotify.ticket_id, ticketId))
-        .orderBy(schema.imNotify.sent_ts, schema.imNotify.assignment_id)
+        .orderBy(schema.imNotify.sent_ts, schema.imNotify.assignment_id, schema.imNotify.target)
         .limit(500)
         .all() as Record<string, unknown>[];
     } catch { /* 表未建(渠道侧懒建,本机无出站回执) */ }

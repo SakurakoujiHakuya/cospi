@@ -155,7 +155,7 @@
 | 表名 | Schema 符号 | 字段 |
 | --- | --- | --- |
 | `trigger_msg` | `triggerMsg` | `id`, `ts`, `source`, `channel`, `sender`, `text` |
-| `ticket` | `ticket` | `id`, `created_ts`, `updated_ts`, `stage`, `blocked_reason`, `external_ref`, `source`, `title`, `brief`, `user`, `channel`, `origin_trigger`, `model_alias`, `env_tier`, `repo`, `report`, `report_ts`, `exec_hint`, `caps`, `exec_attempts`, `kind`, `budget_calls`, `budget_tokens`, `priority`, `turn_ref`, `report_json`, `human`, `person`, `visibility`, `origin`, `destructive`, `review_of`, `dryrun`, `asset_sha`, `asset_dirty`, `plan_hash`, `hop_count`, `origin_node`, `parent_id`, `sub_policy`, `on_behalf_of`, `action_ref` |
+| `ticket` | `ticket` | `id`, `created_ts`, `updated_ts`, `stage`, `blocked_reason`, `external_ref`, `source`, `title`, `brief`, `user`, `channel`, `origin_trigger`, `model_alias`, `env_tier`, `repo`, `report`, `report_ts`, `exec_hint`, `caps`, `exec_attempts`, `kind`, `budget_calls`, `budget_tokens`, `priority`, `turn_ref`, `report_json`, `human`, `person`, `visibility`, `origin`, `destructive`, `review_of`, `dryrun`, `asset_sha`, `asset_dirty`, `plan_hash`, `hop_count`, `origin_node`, `parent_id`, `sub_policy`, `on_behalf_of`, `action_ref`, `deliver_targets` |
 | `assignment` | `assignment` | `id`, `ticket_id`, `created_ts`, `started_ts`, `ended_ts`, `status`, `cwd`, `session_dir`, `pid`, `result`, `error`, `tokens_in`, `tokens_out`, `cost`, `action_ref` |
 | `stage_history` | `stageHistory` | `id`, `ticket_id`, `stage`, `from_stage`, `ts`, `note` |
 | `inbox_state` | `inboxState` | `key`, `read_ts`, `snooze_until`, `archived_ts` |
@@ -175,7 +175,7 @@
 | `claim_code` | `claimCode` | `code`, `provider`, `external_id`, `created_ts`, `expires_ts`, `used_ts` |
 | `env_kv` | `envKv` | `key`, `value`, `updated_ts`, `expires_ts` |
 | `tool_history` | `toolHistory` | `assignment_id`, `seq`, `tool`, `ok`, `duration_ms`, `ts` |
-| `im_notify` | `imNotify` | `ticket_id`, `assignment_id`, `sent_ts`, `claim_ts` |
+| `im_notify` | `imNotify` | `ticket_id`, `assignment_id`, `target`, `sent_ts`, `claim_ts` |
 | `plugin_cron` | `extCron` | `name`, `next_ts` |
 | `router_message` | `routerMessage` | `session_id`, `seq`, `role`, `content`, `ts` |
 | `wiki_meta` | `wikiMeta` | `repo`, `path`, `title`, `size`, `mtime`, `source` |
@@ -305,6 +305,7 @@
 - `tools/mcp-proxy-test.mjs`
 - `tools/mcp-smoke-test.mjs`
 - `tools/multi-node-primitives-test.mjs`
+- `tools/multi-target-deliver-test.mjs`
 - `tools/node-resolution-test.mjs`
 - `tools/obs-features-test.mjs`
 - `tools/observability-test.mjs`

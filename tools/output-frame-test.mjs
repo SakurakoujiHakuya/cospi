@@ -244,12 +244,14 @@ const base = () => doc([{ type: "Text", id: "t1", text: "起" }]);
       return { effectId: id, deduped: false };
     },
   };
-  const r1 = recordFinalOutput(queue, { ticketId: "tkt_1", assignmentId: "asg_1" });
-  ok(r1.onceKey === "deliver:tkt_1:asg_1" && r1.deduped === false && r1.effectId === 1, "recordFinalOutput:once_key 复用 deliver:<ticket>:<assignment>");
-  const rec = effects.get("deliver:tkt_1:asg_1");
-  ok(rec.kind === "deliver_report" && rec.payload.ticketId === "tkt_1" && rec.payload.assignmentId === "asg_1", "recordFinalOutput:走既有 deliver_report 效果(durable at-least-once)");
-  const r2 = recordFinalOutput(queue, { ticketId: "tkt_1", assignmentId: "asg_1" });
-  ok(r2.deduped === true && r2.effectId === r1.effectId && effects.size === 1, "final durable 重放幂等(once_key 唯一,只留一行)");
+  const r1 = recordFinalOutput(queue, { ticketId: "tkt_1", assignmentId: "asg_1", target: "im:u1" });
+  ok(r1.onceKey === "deliver:tkt_1:asg_1:im:u1" && r1.deduped === false && r1.effectId === 1, "recordFinalOutput:once_key 统一 deliver:<ticket>:<assignment>:<target>");
+  const rec = effects.get("deliver:tkt_1:asg_1:im:u1");
+  ok(rec.kind === "deliver_report" && rec.payload.ticketId === "tkt_1" && rec.payload.assignmentId === "asg_1" && rec.payload.target === "im:u1", "recordFinalOutput:走既有 deliver_report 效果(durable at-least-once)");
+  const r2 = recordFinalOutput(queue, { ticketId: "tkt_1", assignmentId: "asg_1", target: "im:u1" });
+  ok(r2.deduped === true && r2.effectId === r1.effectId && effects.size === 1, "final durable 重放幂等(once_key 唯一,同目标只留一行)");
+  const r1b = recordFinalOutput(queue, { ticketId: "tkt_1", assignmentId: "asg_1", target: "email:cto" });
+  ok(r1b.onceKey === "deliver:tkt_1:asg_1:email:cto" && r1b.deduped === false && effects.size === 2, "同派遣不同 target 各自独立幂等行(#289)");
   let missing = false;
   try {
     recordFinalOutput(queue, { ticketId: "tkt_1", assignmentId: "" });
@@ -271,14 +273,14 @@ const base = () => doc([{ type: "Text", id: "t1", text: "起" }]);
     },
   };
   const dr = await deliverOutput(streamCh, "tg:1", (async function* () { yield { t: "start", seq: 0, doc: base() }; yield { t: "final", seq: 1, doc: doc([{ type: "Text", id: "t1", text: "流终稿" }], { final: true }) }; })(), { durable });
-  ok(dr.mode === "stream" && dr.durableFinal?.onceKey === "deliver:tkt_2:asg_2" && dr.durableFinal.deduped === false, "stream 通道到 final:落 durable 收口");
-  ok(effects.get("deliver:tkt_2:asg_2")?.kind === "deliver_report", "stream 通道 durable 走既有 deliver_report 效果");
+  ok(dr.mode === "stream" && dr.durableFinal?.onceKey === "deliver:tkt_2:asg_2:tg:1" && dr.durableFinal.deduped === false, "stream 通道到 final:落 durable 收口");
+  ok(effects.get("deliver:tkt_2:asg_2:tg:1")?.kind === "deliver_report", "stream 通道 durable 走既有 deliver_report 效果");
   const drAgain = await deliverOutput(streamCh, "tg:1", (async function* () { yield { t: "start", seq: 0, doc: base() }; yield { t: "final", seq: 1, doc: base() }; })(), { durable });
   ok(drAgain.durableFinal?.deduped === true, "重复 final:durable once_key 幂等(deduped)");
 
   const snapCh = { send: async () => {}, capabilities: { formats: ["report"] } };
   const drFold = await deliverOutput(snapCh, "tg:2", (async function* () { yield { t: "start", seq: 0, doc: base() }; yield { t: "delta", seq: 1, delta: { op: "appendText", blockId: "t1", text: "+x" } }; yield { t: "final", seq: 2, doc: doc([{ type: "Text", id: "t1", text: "折叠终稿" }], { final: true }) }; })(), { durable: { queue, ticketId: "tkt_3", assignmentId: "asg_3" } });
-  ok(drFold.mode === "send" && drFold.durableFinal?.onceKey === "deliver:tkt_3:asg_3", "折叠 send 通道到 final:同样落 durable 收口");
+  ok(drFold.mode === "send" && drFold.durableFinal?.onceKey === "deliver:tkt_3:asg_3:tg:2", "折叠 send 通道到 final:同样落 durable 收口");
   // 无可 durable(未传)时不落
   const drNoDurable = await deliverOutput(streamCh, "tg:1", (async function* () { yield { t: "start", seq: 0, doc: base() }; yield { t: "final", seq: 1, doc: base() }; })());
   ok(drNoDurable.durableFinal === null, "未传 durable:不落 effects(final 投递交调用方)");
@@ -289,7 +291,7 @@ const base = () => doc([{ type: "Text", id: "t1", text: "起" }]);
     (async function* () { yield { t: "start", seq: 0, doc: base() }; yield { t: "delta", seq: 1, delta: { op: "appendText", blockId: "t1", text: "+半" } }; yield { t: "final", seq: 2, doc: base() }; })(),
     { durable: { queue, ticketId: "tkt_4", assignmentId: "asg_4" } },
   );
-  ok(drAbort.durableFinal === null && !effects.has("deliver:tkt_4:asg_4"), "流被提前 return/abort(未到 final):不落 durable");
+  ok(drAbort.durableFinal === null && !effects.has("deliver:tkt_4:asg_4:tg:1"), "流被提前 return/abort(未到 final):不落 durable");
   console.log("⑥-1 final=durable(deliver_report + once_key) / 帧=ephemeral: OK");
 
   // ⑥-3 latest-snapshot coalescing(积压只留最新快照 + 节拍 + 429 retry_after)

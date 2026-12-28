@@ -1291,6 +1291,7 @@ export async function adminRouter(engine: Engine, router: Router | undefined, re
       public: raw.public === true,
       destructive: raw.destructive === "artifact" || raw.destructive === "reversible" || raw.destructive === "irreversible" ? raw.destructive : undefined,
       reviewOf: str(raw.reviewOf),
+      deliverTargets: Array.isArray(raw.deliverTargets) ? raw.deliverTargets.map(String) : undefined,
     });
     sendJson(res, 201, { ok: true, ...r });
     return true;
@@ -2665,8 +2666,8 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     const asgIds = assignments.map((a) => a.id);
     if (asgIds.length) effRefs.push(inArray(sql`json_extract(payload,'$.assignmentId')`, asgIds));
     const effects = engine.db.select().from(schema.effects).where(or(...effRefs)).orderBy(schema.effects.id).all();
-    // 出站环 im_notify:渠道侧懒建(表未建=本机无出站回执),缺席按空集,不当错误。
-    let notifies: { ticket_id: string; assignment_id: string; sent_ts: string | null; claim_ts: string | null }[] = [];
+    // 出站环 im_notify:渠道侧/库初始化建表,缺席按空集,不当错误。
+    let notifies: { ticket_id: string; assignment_id: string; target: string; sent_ts: string | null; claim_ts: string | null }[] = [];
     try {
       notifies = engine.db.select().from(schema.imNotify)
         .where(eq(schema.imNotify.ticket_id, ticketId)).all() as typeof notifies;
@@ -2710,8 +2711,9 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
     }
     for (const n of notifies) {
       chain.push({
-        kind: "im_notify", id: `${n.ticket_id}:${n.assignment_id}`, ts: n.sent_ts ?? n.claim_ts ?? t.created_ts,
-        summary: n.sent_ts ? "im 回执已发" : "im 回执占位(在途)", detail: { assignment_id: n.assignment_id, sent_ts: n.sent_ts, claim_ts: n.claim_ts },
+        kind: "im_notify", id: n.target ? `${n.ticket_id}:${n.assignment_id}:${n.target}` : `${n.ticket_id}:${n.assignment_id}`, ts: n.sent_ts ?? n.claim_ts ?? t.created_ts,
+        summary: n.sent_ts ? `im 回执已发${n.target ? ` (${n.target})` : ""}` : `im 回执占位(在途)${n.target ? ` (${n.target})` : ""}`,
+        detail: { assignment_id: n.assignment_id, target: n.target, sent_ts: n.sent_ts, claim_ts: n.claim_ts },
       });
     }
     for (const ef of effects) {

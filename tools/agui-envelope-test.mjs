@@ -82,7 +82,7 @@ ok(core.outputRetryAfterMs({ retry_after: 30 }) === 30000 && core.outputRetryAft
   ok(queue.rows.size === 2 && [...queue.rows.keys()].join(",") === "deliver:t1:a1,deliver:t1:a2", "once_key 整串全等比较(deliver:<ticketId>:<assignmentId>)");
   const durable = await core.deliverOutput({ send: async () => {} }, "U-1", docShort, { durable: { queue, ticketId: "t9", assignmentId: "a9" }, coalesceMs: 0 });
   const durable2 = await core.deliverOutput({ send: async () => {} }, "U-1", docShort, { durable: { queue, ticketId: "t9", assignmentId: "a9" }, coalesceMs: 0 });
-  ok(durable.durableFinal?.deduped === false && durable2.durableFinal?.deduped === true, "两次投递 = 一条 effect(重放不重复)");
+  ok(durable.durableFinal?.onceKey === "deliver:t9:a9:U-1" && durable.durableFinal?.deduped === false && durable2.durableFinal?.deduped === true, "两次投递 = 一条 effect(deliver:<ticket>:<asg>:<target> 重放不重复)");
 }
 
 // ⑥ 非 public 只 digest + `redacted` 标 + `subagentRunId` 只做归属标注(不自动接受)

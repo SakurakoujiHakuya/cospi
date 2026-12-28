@@ -324,7 +324,7 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   // 渠道即插件:kernel 只提供总线,具体协议由 plugins/*.ts 经 api.channel 注册。
   // issue#130 降级三因非静默:输出降级事件 emit output.degraded(落 domain_events 可审计 + 总线可订阅);coalesceMs 缺省 500ms。
   // issue#131 回执链:ChannelManager 直拿 engine 做引用反查+建票(入站面与事件面共用同一条闸 Engine.actionReply)。
-  // #136 终稿 durable:effects 接 engine.addEffect(once_key `deliver:<ticketId>:<assignmentId>` 幂等入队,重复/重放一行)。
+  // #136/#289 终稿 durable:effects 接 engine.addEffect(once_key `deliver:<ticketId>:<assignmentId>:<target>` 每目标幂等入队,重复/重放一行)。
   const channels = new ChannelManager({ baseUrl: `http://${apiHost}:${config.port}/v1`, db: engine.db, token: masterKey, emit: (type, subject, data) => engine.emit(type, subject, data), refs: engine, effects: engine });
   // #135 G1 源端接流:kernel worker 的 output.delta → 渠道实时面 adapter.stream(无实时面 → 报告仍走 notify 整份投递)。
   const stopLiveOutputs = channels.attachLiveOutputs((fn) => engine.onEvent(fn));
@@ -387,9 +387,9 @@ async function cmdStart(flags: Record<string, string> = {}): Promise<void> {
   const pluginHost = PluginHost.fromConfig({ stateDir, engine, channels, execs, http: pluginHttp, bus, scheduler, journal: scheduleStore, node, logSinks });
 
   if (pluginHost) setPluginReloader((n) => pluginHost.reload(n)); // issue#68:热重载口接线
-  engine.onReport = async (t, assignmentId) => {
+  engine.onReport = async (t, assignmentId, target) => {
     printReport(t);
-    await channels.notify(t, assignmentId ?? undefined); // 抛错=effects 退避重试(中危#10)
+    await channels.notify(t, assignmentId ?? undefined, target ?? undefined); // 抛错=effects 退避重试(中危#10),每目标独立(#289)
   };
   // hooks 系统(对齐 OpenClaw internal hooks):文件夹承载 stateDir/hooks,启动+实时扫描,域事件双名派发。
   const hooksCfg = ((): SubConfig => {

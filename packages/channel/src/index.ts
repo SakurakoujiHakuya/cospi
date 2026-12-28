@@ -25,6 +25,7 @@ import {
   type Db,
   type TicketRow,
   type OutputDoc,
+  type OutputRef,
   type OutputContext,
   type ChatTurnContext,
   type OutputBlock,
@@ -35,6 +36,10 @@ import {
   channelSupportsFormat,
   abortableOutputFrames,
   deliverOutput,
+  resolveDeliverTargets,
+  ensureImNotifyTable,
+  putArtifactLink,
+  listArtifactLinks,
   streamDoc,
   OutputDocToText,
   OutputFrameQueue,
@@ -113,8 +118,15 @@ export interface ChannelManagerOpts {
   emit?: (type: string, subject: string, data: Record<string, unknown>) => void;
   /** #128/#129 实时面快照合并节拍(ms):最新一份整份快照至多每此间隔发一次;缺省 500。 */
   coalesceMs?: number;
-  /** #136 终稿 durable 收口队列(Engine.addEffect 结构子集):final 经 once_key `deliver:<ticketId>:<assignmentId>` 幂等入队(重复/重放只一行);缺省=不接线(只用 im_notify claim)。 */
+  /** #136/#289 终稿 durable 收口队列(Engine.addEffect 结构子集):final 经 once_key `deliver:<ticketId>:<assignmentId>:<target>` 幂等入队(每目标重复/重放只一行);缺省=不接线(只用 im_notify claim)。 */
   effects?: OutputEffectQueue;
+}
+
+/** #289 单目标投递结果(多目标交付逐目标回报:部分失败不回滚其他目标)。 */
+export interface TargetDeliverOutcome {
+  target: string;
+  status: "delivered" | "skipped" | "unregistered" | "failed";
+  error?: string;
 }
 
 /** 投递源(#129 流式源端):纯文本 / 整份文档 / 增量帧流(源侧真有流式时才是流)。 */
@@ -135,9 +147,10 @@ interface DeliverOpts {
   ref?: string;
   /** 本回合 footer 原料(#145):chat 回复/回执走纯文本形态时,原料随 opts 与远端信封带出,不拼进正文。 */
   context?: OutputContext;
-  /** #136 durable 收口要素(票/派遣身份;与 ChannelManagerOpts.effects 齐备才入队 once_key)。 */
+  /** #136/#289 durable 收口要素(票/派遣/目标身份;与 ChannelManagerOpts.effects 齐备才入队 once_key)。 */
   ticketId?: string;
   assignmentId?: string;
+  deliverTarget?: string;
   /** #155 洞③:发送方(person/user)——在途流槽按发送方分槽,同会话跨人不互掐(缺省=会话级单槽旧行为)。 */
   sender?: string;
 }
@@ -184,12 +197,8 @@ export class ChannelManager implements ChannelBus {
     this.effects = opts.effects;
     this.emitFn = opts.emit ?? ((type, subject, data) => console.warn(`[${type}] ${subject} ${JSON.stringify(data)}`));
     this.coalesceMs = Math.max(0, opts.coalesceMs ?? 500);
-    // im_notify v3(中危#10):PK=(ticket_id,assignment_id)——dry-run 重跑=新派遣=第二份报告照发;同派遣重试不重发。
-    try {
-      const cols = this.db.$client.prepare("PRAGMA table_info(im_notify)").all() as { name: string }[]; // ⚠ 不可移植点
-      if (cols.length && !cols.some((c) => c.name === "assignment_id")) this.db.$client.exec("DROP TABLE im_notify"); // ⚠ 不可移植点
-    } catch { /* 表不存在 */ }
-    this.db.$client.exec(`CREATE TABLE IF NOT EXISTS im_notify(ticket_id TEXT NOT NULL, assignment_id TEXT NOT NULL, sent_ts TEXT, claim_ts TEXT, PRIMARY KEY(ticket_id, assignment_id))`); // ⚠ 不可移植点
+    // im_notify v4(#289):复合主键 PK=(ticket_id, assignment_id, target)——一票 N 目标 = N 行,每目标独立幂等;老库安全迁移保留既有行。
+    ensureImNotifyTable(this.db);
     this.db.$client.exec(`CREATE TABLE IF NOT EXISTS tool_history(assignment_id TEXT NOT NULL, seq INTEGER NOT NULL, tool TEXT NOT NULL, ok INTEGER NOT NULL, duration_ms INTEGER, ts TEXT NOT NULL)`); // ⚠ 不可移植点
   }
 
@@ -345,20 +354,24 @@ export class ChannelManager implements ChannelBus {
     adapterName: string,
     target: string,
     src: DeliverSource,
-    opts: { visibility?: string; redacted?: boolean; sessionKey?: string; subject?: string; format?: string; ref?: string; sender?: string } = {},
+    opts: { visibility?: string; redacted?: boolean; sessionKey?: string; subject?: string; format?: string; ref?: string; sender?: string; ticketId?: string; assignmentId?: string } = {},
   ): Promise<void> {
     const adapter = this.adapters.get(adapterName);
     if (!adapter) throw new Error(`channel ${adapterName}: 未注册(拒绝投递,不静默丢输出)`);
+    const fullTarget = `${adapterName}:${target}`;
     // #137:sessionKey 缺省从 OutputDoc 取(opts.sessionKey → doc.sessionKey → `<adapter>:<target>`;stream/live 卡 upsert 同键归属)。
     const docKey = typeof src !== "string" && !isAsyncIterable(src) ? src.sessionKey : undefined;
     const ctx: DeliverOpts = {
       visibility: opts.visibility ?? "owner",
       redacted: opts.redacted ?? false,
-      sessionKey: opts.sessionKey ?? docKey ?? `${adapterName}:${target}`,
+      sessionKey: opts.sessionKey ?? docKey ?? fullTarget,
+      deliverTarget: fullTarget,
       ...(opts.subject ? { subject: opts.subject } : {}),
       ...(opts.format ? { format: opts.format } : {}),
       ...(opts.ref ? { ref: opts.ref } : {}),
       ...(opts.sender ? { sender: opts.sender } : {}),
+      ...(opts.ticketId ? { ticketId: opts.ticketId } : {}),
+      ...(opts.assignmentId ? { assignmentId: opts.assignmentId } : {}),
     };
     // issue#131 投递面收口 + #142:带引用(ref=触发本次投递的动作引用)时先只读反查(=getActionRef 一次,不消费)——
     // 取不到(查无此引用/已消费/非 open)= 交互面不可用 → 落 `action.error{kind:"ref_unavailable"}`(非静默)并回退纯文本(内容不能丢)。
@@ -426,15 +439,32 @@ export class ChannelManager implements ChannelBus {
       } else if (!streamable) {
         opts.degraded = "channel-no-stream";
       }
+      const fullTarget = opts.deliverTarget ?? chatKey;
       const r = await deliverOutput(shim, target, streamed ? (frames as AbortableFrameStream) : src, {
         sessionKey: opts.sessionKey,
         coalesceMs: this.coalesceMs,
-        // #136 终稿 durable:票/派遣身份齐备 + effects 接线的才入队(once_key `deliver:<ticketId>:<assignmentId>`,幂等一行)。
+        // #136/#289 终稿 durable:票/派遣身份齐备 + effects 接线的才入队(once_key `deliver:<ticketId>:<assignmentId>:<target>`,每目标幂等一行)。
         ...(this.effects && opts.ticketId && opts.assignmentId
-          ? { durable: { queue: this.effects, ticketId: opts.ticketId, assignmentId: opts.assignmentId } }
+          ? { durable: { queue: this.effects, ticketId: opts.ticketId, assignmentId: opts.assignmentId, target: fullTarget } }
           : {}),
         onWarn: (msg) => console.warn(`channel ${endpoint.name} output: ${msg}`),
       });
+      // #289 投递确认后把文档携带的产物引用写入 report_artifact(target = 实投目标),兑现「这个产物投给了谁」的反查。
+      if (opts.ticketId && r.doc?.refs?.length) {
+        const ts = new Date().toISOString();
+        for (const ref of r.doc.refs) {
+          putArtifactLink(this.db, {
+            ticketId: opts.ticketId,
+            assignmentId: opts.assignmentId ?? "",
+            artifactRef: ref.artifactRef,
+            target: fullTarget,
+            kind: "file",
+            sha256: ref.sha256 ?? null,
+            scope: ref.scope ?? null,
+            ts,
+          });
+        }
+      }
       // ⑤ 非静默:三因取 core 折叠/流式判定给出的值(no-stream-source / channel-no-stream / stream-error);
       //    degradeTo=stream(流式面收口) / send(整份文档) / text(纯文本兜底)。
       const reason: DegradeReason | undefined =
@@ -626,69 +656,211 @@ export class ChannelManager implements ChannelBus {
   }
 
   /**
-   * Task ticket progressed/finished on an IM surface (channel = "<adapter>:<target>").
-   * At-least-once via im_notify claim: sent_ts NULL=在途占位,2 分钟未确认按崩溃遗留回收重发(宁重勿丢);
-   * failed sends release the claim so a later event retries.
-   * §33.5 输出侧隔离:群(kind=group)且非 public 票只发一句状态摘要,全文留在面板;send/stream 两形态同一份脱敏文档。
-   * #128/#129/#130:输出统一为 OutputDoc;源侧有流式能力时摊成增量帧流;三因降级非静默(emit output.degraded)。
+   * #289 单目标投递本体(复合主键 `(ticket_id, assignment_id, target)`):
+   * - 同目标重放见 `sent_ts` 非空即跳过(独立幂等,不干扰其他目标);
+   * - 失败仅释放本目标占位并抛错,绝不回滚其他目标的 `im_notify` / `report_artifact`。
    */
-  async notify(ticket: TicketRow, assignmentId = "-"): Promise<void> {
-    const sep = ticket.channel.indexOf(":");
-    if (sep <= 0) return;
-    const adapterName = ticket.channel.slice(0, sep);
+  private async notifyOne(ticket: TicketRow, assignmentId: string, fullTarget: string): Promise<TargetDeliverOutcome> {
+    const parsed = parseDeliverTarget(fullTarget);
+    if (!parsed) return { target: fullTarget, status: "unregistered" };
+    const { adapterName, target } = parsed;
     const adapter = this.adapters.get(adapterName);
-    if (!adapter) return;
-    const target = ticket.channel.slice(sep + 1);
+    if (!adapter) return { target: fullTarget, status: "unregistered" };
     const kind = adapter.resolveTarget?.(target)?.kind ?? "dm";
     const redacted = kind === "group" && ticket.visibility !== "public";
     const turnErr = reportErrorOf(ticket.report_json);
-    // 幂等=每(票,派遣)一次:同派遣重试不重发;sent_ts NULL=上次失败,交由 effects 退避重试节奏再试。
+    // 幂等=每(票,派遣,目标)一次:同目标重试不重发;sent_ts NULL=上次失败,交由 effects 退避重试节奏再试。
     const claim = this.db
       .insert(schema.imNotify)
-      .values({ ticket_id: ticket.id, assignment_id: assignmentId, sent_ts: null, claim_ts: new Date().toISOString() })
+      .values({ ticket_id: ticket.id, assignment_id: assignmentId, target: fullTarget, sent_ts: null, claim_ts: new Date().toISOString() })
       .onConflictDoNothing()
       .run();
     if (Number(claim.changes) === 0) {
-      const row = this.db.select({ sent_ts: schema.imNotify.sent_ts }).from(schema.imNotify).where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId))).get();
-      if (row?.sent_ts) return; // 已送达
+      const row = this.db
+        .select({ sent_ts: schema.imNotify.sent_ts })
+        .from(schema.imNotify)
+        .where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId), eq(schema.imNotify.target, fullTarget)))
+        .get();
+      if (row?.sent_ts) return { target: fullTarget, status: "skipped" }; // 已送达
     }
     const confirm = (): void => {
-      this.db.update(schema.imNotify).set({ sent_ts: new Date().toISOString() }).where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId))).run();
+      this.db
+        .update(schema.imNotify)
+        .set({ sent_ts: new Date().toISOString() })
+        .where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId), eq(schema.imNotify.target, fullTarget)))
+        .run();
     };
     try {
-      const doc = this.reportDoc(ticket, assignmentId, kind, redacted, turnErr);
+      const doc = this.reportDoc(ticket, assignmentId, kind, redacted, turnErr, fullTarget);
       // #129 流式源端:渠道真有实时面 → 报告摊成增量帧流投递(核心折叠 + 500ms 合并成最新一份);
       // 否则整份文档投递。非 public 群票的摘要文档在两形态下是同一份,不存在"流式漏脱敏"这条路径。
       await this.deliver(adapter, target, this.streamSource(adapter, target, doc), {
         visibility: ticket.visibility ?? "owner",
         redacted,
-        sessionKey: ticket.channel,
+        sessionKey: fullTarget,
+        deliverTarget: fullTarget,
         ...(ticket.person ?? ticket.user ? { sender: String(ticket.person ?? ticket.user) } : {}),
         subject: `ticket:${ticket.id}`,
         format: doc.format,
-        // #136 终稿 durable 要素(与 deliver_report 的 once_key 同键 `deliver:<ticketId>:<assignmentId>`)。
+        // #136/#289 终稿 durable 要素(与 deliver_report 的 once_key 同键 `deliver:<ticketId>:<assignmentId>:<target>`)。
         ticketId: ticket.id,
         assignmentId,
       });
       confirm();
+      return { target: fullTarget, status: "delivered" };
     } catch (e) {
-      this.db.delete(schema.imNotify).where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId))).run(); // release
+      this.db
+        .delete(schema.imNotify)
+        .where(and(eq(schema.imNotify.ticket_id, ticket.id), eq(schema.imNotify.assignment_id, assignmentId), eq(schema.imNotify.target, fullTarget)))
+        .run(); // 仅释放本目标占位,不回滚其他目标
       throw e; // 抛给 effects 队列:退避重试(中危#10)——终态票报告不再永久丢失
     }
   }
 
-  /** 报告文档装配(#128):stage 要素齐备后这里零补查地拼 Text/ToolTrace 块;
-   *  issue#86 #1 会话键=同源归属(ticket.channel)、#3 错误态取 Report 数据 report_json.error、#4 toolTrace 结构化。
-   *  群隔离:非 public 群票只产出单块摘要文档(不携带报告/进度/工具名/错误正文),send 与 stream 两形态拿到同一份脱敏文档。 */
-  private reportDoc(t: TicketRow, assignmentId: string, kind: "dm" | "group", redacted: boolean, turnErr?: { kind: string; message: string }): OutputDoc {
+  /**
+   * Task ticket progressed/finished on one or more delivery targets (`ticket.deliver_targets` or `ticket.channel`).
+   * - 指定 `target` 时只投该目标(配合 Engine 每目标独立 `deliver_report` 效果);
+   * - 未指定 `target` 时解析票面全部目标逐个投递:每目标独立 `im_notify` 幂等,部分目标失败不中止也不回滚其他目标。
+   * §33.5 输出侧隔离:群(kind=group)且非 public 票只发一句状态摘要,全文留在面板;send/stream 两形态同一份脱敏文档。
+   */
+  async notify(ticket: TicketRow, assignmentId = "-", target?: string): Promise<void> {
+    if (typeof target === "string" && target.trim() !== "") {
+      await this.notifyOne(ticket, assignmentId, target.trim());
+      return;
+    }
+    const targets = resolveDeliverTargets(ticket);
+    if (targets.length === 0) return;
+    if (targets.length === 1) {
+      await this.notifyOne(ticket, assignmentId, targets[0]);
+      return;
+    }
+    const errors: { target: string; error: unknown }[] = [];
+    for (const t of targets) {
+      try {
+        await this.notifyOne(ticket, assignmentId, t);
+      } catch (e) {
+        errors.push({ target: t, error: e });
+      }
+    }
+    if (errors.length === 1) throw errors[0].error;
+    if (errors.length > 1) {
+      const detail = errors.map((x) => `${x.target}: ${String((x.error as Error)?.message ?? x.error)}`).join("; ");
+      throw new AggregateError(errors.map((x) => x.error), `多目标投递部分失败(${errors.length}/${targets.length}): ${detail}`);
+    }
+  }
+
+  /** #289 批量投递并按目标返回结构化结果(部分目标失败不抛错、不回滚其他目标)。 */
+  async notifyAll(ticket: TicketRow, assignmentId = "-", targets?: readonly string[]): Promise<TargetDeliverOutcome[]> {
+    const list = targets ? resolveDeliverTargets({ deliver_targets: targets }) : resolveDeliverTargets(ticket);
+    const out: TargetDeliverOutcome[] = [];
+    for (const t of list) {
+      try {
+        out.push(await this.notifyOne(ticket, assignmentId, t));
+      } catch (e) {
+        out.push({ target: t, status: "failed", error: String((e as Error)?.message ?? e) });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * #289 直接把一份 OutputDoc/纯文本扇出投递到多个目标(IM + 邮件 + Webhook 等):
+   * - 传入 `ticketId` + `assignmentId` 时启用每目标独立 `im_notify` 幂等与 `deliver:<ticket>:<asg>:<target>` durable 收口;
+   * - 文档携带 `refs` 且带 `ticketId` 时,每个成功目标在 `report_artifact` 写下对应的 `(assignment_id, artifact_ref, target)`;
+   * - 部分目标失败仅释放该目标占位,不回滚已成功目标。
+   */
+  async deliverMulti(
+    targets: readonly string[],
+    src: OutputDoc | string,
+    opts: { visibility?: string; redacted?: boolean; subject?: string; format?: string; sender?: string; ticketId?: string; assignmentId?: string } = {},
+  ): Promise<TargetDeliverOutcome[]> {
+    const list = resolveDeliverTargets({ deliver_targets: targets });
+    const out: TargetDeliverOutcome[] = [];
+    for (const fullTarget of list) {
+      const parsed = parseDeliverTarget(fullTarget);
+      if (!parsed) {
+        out.push({ target: fullTarget, status: "unregistered" });
+        continue;
+      }
+      const { adapterName, target } = parsed;
+      const adapter = this.adapters.get(adapterName);
+      if (!adapter) {
+        out.push({ target: fullTarget, status: "unregistered" });
+        continue;
+      }
+      const hasClaim = typeof opts.ticketId === "string" && opts.ticketId !== "" && typeof opts.assignmentId === "string" && opts.assignmentId !== "";
+      if (hasClaim) {
+        const claim = this.db
+          .insert(schema.imNotify)
+          .values({ ticket_id: opts.ticketId!, assignment_id: opts.assignmentId!, target: fullTarget, sent_ts: null, claim_ts: new Date().toISOString() })
+          .onConflictDoNothing()
+          .run();
+        if (Number(claim.changes) === 0) {
+          const row = this.db
+            .select({ sent_ts: schema.imNotify.sent_ts })
+            .from(schema.imNotify)
+            .where(and(eq(schema.imNotify.ticket_id, opts.ticketId!), eq(schema.imNotify.assignment_id, opts.assignmentId!), eq(schema.imNotify.target, fullTarget)))
+            .get();
+          if (row?.sent_ts) {
+            out.push({ target: fullTarget, status: "skipped" });
+            continue;
+          }
+        }
+      }
+      try {
+        const payload: OutputDoc | string =
+          typeof src === "string"
+            ? src
+            : {
+                ...src,
+                sessionKey: fullTarget,
+                ...(src.refs?.length ? { refs: src.refs.map((r) => ({ ...r, target: fullTarget })) } : {}),
+              };
+        await this.deliver(adapter, target, payload, {
+          visibility: opts.visibility ?? "owner",
+          redacted: opts.redacted ?? false,
+          sessionKey: fullTarget,
+          deliverTarget: fullTarget,
+          ...(opts.subject ? { subject: opts.subject } : {}),
+          ...(opts.format ? { format: opts.format } : {}),
+          ...(opts.sender ? { sender: opts.sender } : {}),
+          ...(opts.ticketId ? { ticketId: opts.ticketId } : {}),
+          ...(opts.assignmentId ? { assignmentId: opts.assignmentId } : {}),
+        });
+        if (hasClaim) {
+          this.db
+            .update(schema.imNotify)
+            .set({ sent_ts: new Date().toISOString() })
+            .where(and(eq(schema.imNotify.ticket_id, opts.ticketId!), eq(schema.imNotify.assignment_id, opts.assignmentId!), eq(schema.imNotify.target, fullTarget)))
+            .run();
+        }
+        out.push({ target: fullTarget, status: "delivered" });
+      } catch (e) {
+        if (hasClaim) {
+          this.db
+            .delete(schema.imNotify)
+            .where(and(eq(schema.imNotify.ticket_id, opts.ticketId!), eq(schema.imNotify.assignment_id, opts.assignmentId!), eq(schema.imNotify.target, fullTarget)))
+            .run();
+        }
+        out.push({ target: fullTarget, status: "failed", error: String((e as Error)?.message ?? e) });
+      }
+    }
+    return out;
+  }
+
+  /** 报告文档装配(#128/#282/#289):stage 要素齐备后这里零补查地拼 Text/ToolTrace 块与产物引用位;
+   *  issue#86 #1 会话键=投递目标归属(fullTarget ?? ticket.channel)、#3 错误态取 Report 数据 report_json.error、#4 toolTrace 结构化。
+   *  群隔离:非 public 群票只产出单块摘要文档(不携带报告/进度/工具名/错误正文/产物引用),send 与 stream 两形态拿到同一份脱敏文档。 */
+  private reportDoc(t: TicketRow, assignmentId: string, kind: "dm" | "group", redacted: boolean, turnErr?: { kind: string; message: string }, fullTarget?: string): OutputDoc {
     const docId = `notify:${kind}:${t.id}:${assignmentId}`;
+    const sessionKey = fullTarget ?? t.channel;
     const headline = `[任务 ${t.id} ${t.stage}] ${t.title}`;
     if (redacted) {
       return {
         version: 1,
         format: "brief",
         docId,
-        sessionKey: t.channel,
+        sessionKey,
         blocks: [{ type: "Text", id: "summary", text: `${headline} —已完成;完整报告见面板,群内公开需标 public` }],
         final: true,
       };
@@ -713,18 +885,46 @@ export class ChannelManager implements ChannelBus {
         entries: tools.reverse().map((x: { tool: string; ok: number; duration_ms: number | null }) => ({ tool: x.tool, ok: x.ok === 1, durationMs: x.duration_ms ?? null })),
       });
     }
+    // #282/#289:本票/本派遣已有产物引用时挂到 OutputDoc.refs(target=实投目标),投递确认后同步登记 report_artifact.target。
+    let refs: OutputRef[] | undefined;
+    try {
+      const links = listArtifactLinks(this.db, { ticketId: t.id, ...(assignmentId && assignmentId !== "-" ? { assignmentId } : {}) });
+      if (links.length > 0) {
+        const seen = new Set<string>();
+        refs = [];
+        for (const l of links) {
+          if (seen.has(l.artifactRef)) continue;
+          seen.add(l.artifactRef);
+          refs.push({
+            artifactRef: l.artifactRef,
+            target: sessionKey,
+            sha256: l.sha256 ?? null,
+            scope: l.scope ?? null,
+          });
+        }
+      }
+    } catch { /* report_artifact 表缺席时跳过 */ }
     return {
       version: 1,
       format: "report",
       docId,
-      sessionKey: t.channel,
+      sessionKey,
       blocks,
       final: true,
       ...(turnErr ? { error: turnErr } : {}),
       // #144:整份文档带 footer 原料(模型/票/tokens/花费);#139 起非 public 群票根本不开流,所以不存在"流式版掉了 context"。
       context: this.docContext(t.id, assignmentId),
+      ...(refs && refs.length > 0 ? { refs } : {}),
     };
   }
+}
+
+/** #289 投递目标解析:`<adapter>:<target>` → { adapterName, target };不含有效分隔符返回 null。 */
+function parseDeliverTarget(fullTarget: string): { adapterName: string; target: string } | null {
+  const trimmed = fullTarget.trim();
+  const sep = trimmed.indexOf(":");
+  if (sep <= 0 || sep === trimmed.length - 1) return null;
+  return { adapterName: trimmed.slice(0, sep), target: trimmed.slice(sep + 1) };
 }
 
 /** turn 级错误归一(issue#86 #3):响应/Report 数据里的 error(string 或 {kind?,message?})→ 结构 {kind,message};空值/坏值不挡出站。 */

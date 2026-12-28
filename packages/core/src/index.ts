@@ -1,4 +1,4 @@
-export { drizzleFrom, migrate } from "./db.ts";
+export { drizzleFrom, migrate, ensureImNotifyTable } from "./db.ts";
 export type { SqliteDriver, SqliteStmt, SqlParam } from "./db.ts";
 export { openDb } from "./sqlite-node.ts";
 export { openEngine } from "./local.ts";
@@ -178,6 +178,8 @@ export {
   channelSupportsFormat,
   canStreamOutput,
   deliverOutput,
+  deliverOnceKey,
+  resolveDeliverTargets,
   recordFinalOutput,
   observeFinalFrames,
   abortableOutputFrames,
@@ -218,7 +220,7 @@ export type {
   OutputConfig,
 } from "./output.ts";
 
-// Report↔Artifact 关联面(issue#180):一产物 N deliver = N 行(主键含 target);once_key 单目标语义不动。
-export { putArtifactLink, listArtifactLinks, auditArtifactLinks, purgeArtifactLinks } from "./artifactlink.ts";
+// Report↔Artifact 关联面(issue#180/#289):一产物 N deliver = N 行(主键含 target),与多目标 once_key/im_notify 对齐。
+export { putArtifactLink, listArtifactLinks, targetsForArtifact, auditArtifactLinks, purgeArtifactLinks } from "./artifactlink.ts";
 export { listWorkProducts, recordWorkProducts, readWorkProducts, sweepAndPurge, fileExists, fileHashMatches, assetRef, DEFAULT_CAPTURE_LIMITS } from "./assets/capture.ts";
 export type { ArtifactLink, AuditIssue } from "./artifactlink.ts";

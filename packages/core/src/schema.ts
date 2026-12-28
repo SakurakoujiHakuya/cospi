@@ -63,6 +63,8 @@ export const ticket = sqliteTable("ticket", {
   on_behalf_of: text(),
   // issue#131 回执链:派生/触发本票的那条动作回执引用;按它反查"这条回执是不是已经生效过"(同引用重发=查重)。
   action_ref: text(),
+  // issue#289 多目标交付:JSON 字符串数组(如 `["im:u1","email:cto"]`);null=单目标(沿用 channel)。
+  deliver_targets: text(),
 });
 
 export const assignment = sqliteTable(
@@ -144,8 +146,8 @@ export const effects = sqliteTable(
   (t) => [uniqueIndex("idx_effects_once").on(t.once_key), index("idx_effects_due").on(t.status, t.next_ts)],
 );
 
-// Report↔Artifact 关联面(issue#180):一产物 N deliver = N 行 ⇒ 主键含 target(不含 deliver 键,
-// effects.once_key 单目标语义不动)。缺 scope 列 = 缺省不公开;引用只存 asset key + sha256。
+// Report↔Artifact 关联面(issue#180/#289):一产物 N deliver = N 行 ⇒ 主键含 target(与 im_notify 主键及
+// effects.once_key `deliver:<ticketId>:<assignmentId>:<target>` 对齐)。缺 scope 列 = 缺省不公开;引用只存 asset key + sha256。
 export const reportArtifact = sqliteTable(
   "report_artifact",
   {
@@ -327,12 +329,18 @@ export const toolHistory = sqliteTable("tool_history", {
   ts: text().notNull(),
 });
 
-export const imNotify = sqliteTable("im_notify", {
-  ticket_id: text().notNull(),
-  assignment_id: text().notNull(),
-  sent_ts: text(),
-  claim_ts: text(),
-});
+// issue#289 多目标出站回执:复合主键 (ticket_id, assignment_id, target)——一票 N 目标 = N 行,每目标独立幂等。
+export const imNotify = sqliteTable(
+  "im_notify",
+  {
+    ticket_id: text().notNull(),
+    assignment_id: text().notNull(),
+    target: text().notNull().default(""),
+    sent_ts: text(),
+    claim_ts: text(),
+  },
+  (t) => [primaryKey({ columns: [t.ticket_id, t.assignment_id, t.target] })],
+);
 
 export const extCron = sqliteTable("plugin_cron", {
   name: text().primaryKey(),

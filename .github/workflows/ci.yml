@@ -126,6 +126,8 @@ jobs:
 
       - name: "Report↔Artifact 关联面（#180：一产物 N deliver = N 行互不挤 / 缺文件与摘要不符 ⇒ 点名 + strict 拒 / scope 缺省不公开 + 悬空 grant 即拒 / purge 空条件拒）"
         run: node tools/artifactlink-test.mjs
+      - name: "多目标交付（#289：im_notify 复合主键 / once_key 统一 deliver:<ticket>:<asg>:<target> / N 目标→N 行 / 重放不重复 / 部分目标失败不回滚 / report_artifact 反查 / 老库无损迁移 / 403·404 同形面）"
+        run: node tools/multi-target-deliver-test.mjs
       - name: plan-hash approval binding (tamper invalidates approval)
         run: node tools/plan-hash-test.mjs
       - name: trigger triage + watchdog (two-stage filter zero-cost, dedupe, stall alarm)

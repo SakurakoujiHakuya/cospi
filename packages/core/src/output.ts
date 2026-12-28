@@ -868,21 +868,67 @@ export function canStreamOutput(channel: Pick<OutputChannel, "stream" | "capabil
   return channel.capabilities?.stream === true && typeof channel.stream === "function";
 }
 
-// ---- G3 投递语义分层(#129/#130 地基) ----
+// ---- G3 投递语义分层(#129/#130/#289) ----
 // 帧(delta / update 快照)= best-effort/ephemeral:不重试、可丢,丢了等下一快照/final 自愈;
-// final = durable:复用既有 deliver_report 效果 + effects.once_key(`deliver:<ticketId>:<assignmentId>`,同引擎终态回推键),
+// final = durable:复用既有 deliver_report 效果 + effects.once_key(`deliver:<ticketId>:<assignmentId>:<target>`,同引擎终态回推键),
 // 走既有 effects 队列 at-least-once + 唯一索引幂等;绝不新造 ledger 幂等键。
+
+/**
+ * #289 投递目标解析(单一真源):从票面 `deliver_targets`(JSON 数组或字符串数组)解析去重后的非空目标清单;
+ * 缺省/空时回落为单目标 `[ticket.channel]`(向后兼容单目标票)。
+ */
+export function resolveDeliverTargets(ticket: { channel?: string | null; deliver_targets?: string | readonly string[] | null }): string[] {
+  let raw: unknown = ticket.deliver_targets;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed) {
+      try {
+        raw = JSON.parse(trimmed);
+      } catch {
+        raw = null;
+      }
+    } else {
+      raw = null;
+    }
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const t = typeof item === "string" ? item.trim() : "";
+      if (t && !seen.has(t)) {
+        seen.add(t);
+        out.push(t);
+      }
+    }
+  }
+  if (out.length > 0) return out;
+  const fallback = typeof ticket.channel === "string" ? ticket.channel.trim() : "";
+  return fallback ? [fallback] : [];
+}
+
+/**
+ * #289 投递幂等键单一真源:`deliver:<ticketId>:<assignmentId>:<target>`(带 target 时每目标独立幂等;
+ * 仅当调用方未提供 target 时回退两段 `deliver:<ticketId>:<assignmentId>`)。
+ */
+export function deliverOnceKey(ticketId: string, assignmentId: string, target?: string): string {
+  if (!ticketId || !assignmentId) throw new Error("deliverOnceKey: ticketId/assignmentId 必填(once_key 要素缺失)");
+  const t = typeof target === "string" ? target.trim() : "";
+  return t ? `deliver:${ticketId}:${assignmentId}:${t}` : `deliver:${ticketId}:${assignmentId}`;
+}
 
 /** 最小效果队列形(Engine.addEffect 的结构子集;core 不依赖 Engine 实例)。 */
 export interface OutputEffectQueue {
   addEffect(kind: string, payload: unknown, onceKey?: string): { effectId: number; deduped: boolean };
 }
 
-/** 终稿 durable 收口元(调用方给与已有票据/派遣身份,once_key 由既有约定派生)。 */
+/** 终稿 durable 收口元(调用方给与已有票据/派遣身份与目标,once_key 由 `deliverOnceKey` 派生)。 */
 export interface OutputDurableClose {
   queue: OutputEffectQueue;
   ticketId: string;
   assignmentId: string;
+  /** #289 投递目标键(如 `im:u1` / `email:cto`);在 `deliverOutput` 中缺省取实投 `target`。 */
+  target?: string;
 }
 
 export interface DurableFinalResult {
@@ -893,12 +939,16 @@ export interface DurableFinalResult {
 
 /**
  * 终稿 durable 收口(final 帧/终态整份文档):复用既有 `deliver_report` 效果 + once_key
- * `deliver:<ticketId>:<assignmentId>`(与 engine.ts 派发终态回推同键;effects.once_key 唯一索引兜底,重放/重复只一行)。
+ * `deliver:<ticketId>:<assignmentId>:<target>`(与 engine.ts 派发终态回推同键;effects.once_key 唯一索引兜底,每目标至多一行)。
  */
-export function recordFinalOutput(queue: OutputEffectQueue, input: { ticketId: string; assignmentId: string }): DurableFinalResult {
+export function recordFinalOutput(queue: OutputEffectQueue, input: { ticketId: string; assignmentId: string; target?: string }): DurableFinalResult {
   if (!input.ticketId || !input.assignmentId) throw new Error("recordFinalOutput: ticketId/assignmentId 必填(once_key 要素缺失,拒绝入队)");
-  const onceKey = `deliver:${input.ticketId}:${input.assignmentId}`;
-  const r = queue.addEffect("deliver_report", { ticketId: input.ticketId, assignmentId: input.assignmentId }, onceKey);
+  const target = typeof input.target === "string" ? input.target.trim() : "";
+  const onceKey = deliverOnceKey(input.ticketId, input.assignmentId, target);
+  const payload = target
+    ? { ticketId: input.ticketId, assignmentId: input.assignmentId, target }
+    : { ticketId: input.ticketId, assignmentId: input.assignmentId };
+  const r = queue.addEffect("deliver_report", payload, onceKey);
   return { effectId: r.effectId, deduped: r.deduped, onceKey };
 }
 
@@ -1159,7 +1209,11 @@ export async function deliverOutput(
   const closeDurable = (): void => {
     if (opts.durable && durableFinal === null) {
       try {
-        durableFinal = recordFinalOutput(opts.durable.queue, opts.durable);
+        durableFinal = recordFinalOutput(opts.durable.queue, {
+          ticketId: opts.durable.ticketId,
+          assignmentId: opts.durable.assignmentId,
+          target: opts.durable.target ?? target,
+        });
       } catch (e) {
         // once_key 要素缺失等:显式可行动报错,不静默吞(调用方传错配置)
         warn(`final durable 收口失败:${String((e as Error)?.message ?? e)}`);

@@ -3297,7 +3297,7 @@ export function App() {
                     <Term id="deliver" />(产物 → 目标 → 回执)
                   </h3>
                   <p className="mb-2 text-xs text-muted-foreground">
-                    一行一投递记录:<Term id="once-key" /> deliver:&lt;ticket&gt;:&lt;assignment&gt; 每派遣排队一行,×N=尝试次数(&gt;1 即重复投递);无队列行且无回执=没投。什么时候看:想知道报告的产物投到哪了、有没有重复投。
+                    一行一投递记录:<Term id="once-key" /> deliver:&lt;ticket&gt;:&lt;assignment&gt;:&lt;target&gt; 每目标每派遣排队一行,×N=尝试次数(&gt;1 即重复投递);无队列行且无回执=没投。什么时候看:想知道报告的产物投到哪了、有没有重复投。
                   </p>
                   <DeliverLedger ticket={dt.ticket?.id ?? ""} />
                 </div>

@@ -30,7 +30,7 @@ export function makeSessionRef(channel: string, target: string, text: string): {
   return { sessionKey: `${channel}:${target}`, docId: "t1:a1", turnRef: turnRefOf(`${channel}:${target}`, text), callId: "c1" };
 }
 
-/** effects 队列桩(once_key 全等断言:`deliver:<ticketId>:<assignmentId>` 不是「前两段复合」)。 */
+/** effects 队列桩(once_key 全等断言:`deliver:<ticketId>:<assignmentId>:<target>` 不是「前两段复合」)。 */
 export function makeEffectsQueue(): { rows: Map<string, unknown>; addEffect(kind: string, payload: unknown, onceKey?: string): { effectId: number; deduped: boolean } } {
   const rows = new Map<string, unknown>();
   return {

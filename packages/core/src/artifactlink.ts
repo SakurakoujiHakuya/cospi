@@ -1,9 +1,10 @@
 /**
- * Report↔Artifact 关联面(issue#180)。
+ * Report↔Artifact 关联面(issue#180/#289)。
  *
- * 一产物 N deliver ⇒ N 行关联(主键含 target),**不动 `effects.once_key` 的单目标语义**
- * (`deliver:<ticketId>:<assignmentId>` 两段形状保持;曾考虑加分支,但唯一索引只在全等串上生效,
- *  且 3 条链拿这段串出断言 ⇒ 改动等于拆 #89 的幂等守卫,故落点选在关联面)。
+ * 一产物 N deliver ⇒ N 行关联(主键 `(assignment_id, artifact_ref, target)`),与投递侧一次对齐:
+ * - `im_notify` 复合主键 `(ticket_id, assignment_id, target)`(每目标独立幂等);
+ * - `effects.once_key` 统一为 `deliver:<ticketId>:<assignmentId>:<target>`(由 `deliverOnceKey` 单一真源生成,
+ *   每目标同一次派遣 ≤ 1 行,与 `report_artifact.target` 一一对应,可经 `targetsForArtifact` 反查「这个产物投给了谁」)。
  *
  * 三件有牙的边界:
  *  1. 幂等:同 (assignment, artifact, target) 重放 = deduped(与 effects.once_key 唯一索引同语义);
@@ -79,6 +80,31 @@ export function listArtifactLinks(
     scope: r.scope,
     ts: r.ts,
   }));
+}
+
+/**
+ * #289 反查「这个产物投给了谁」:按 artifactRef(可选限定 ticketId/assignmentId)返回所有非空投递目标(去重有序)。
+ * target="" 为采集期占位行(未指向具体投递目标),不计入已投递目标列表。
+ */
+export function targetsForArtifact(
+  db: Db,
+  artifactRef: string,
+  where: { ticketId?: string; assignmentId?: string } = {},
+): string[] {
+  const links = listArtifactLinks(db, {
+    artifactRef,
+    ...(where.ticketId !== undefined ? { ticketId: where.ticketId } : {}),
+    ...(where.assignmentId !== undefined ? { assignmentId: where.assignmentId } : {}),
+  });
+  const seen = new Set<string>();
+  const targets: string[] = [];
+  for (const l of links) {
+    if (l.target && !seen.has(l.target)) {
+      seen.add(l.target);
+      targets.push(l.target);
+    }
+  }
+  return targets;
 }
 
 /**

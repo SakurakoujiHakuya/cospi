@@ -393,30 +393,43 @@ export interface DeliverRow {
  *  各型 ≤500 条由服务端 clamp(面板 5 秒轮询 + 429 限流 ⇒ 每请求全表扫的读面带份数上限,与 /panel/audit 的 events.slice(0,500) 同口径)。 */
 export interface AuditBundleView {
   artifact_links?: { assignment_id: string; artifact_ref: string; target: string; ticket_id: string }[];
-  im_notify?: { ticket_id: string; assignment_id: string; sent_ts: string | null; claim_ts: string | null }[];
+  im_notify?: { ticket_id: string; assignment_id: string; target?: string; sent_ts: string | null; claim_ts: string | null }[];
   effects?: { kind: string; payload: string; status: string; attempts: number; once_key: string | null }[];
 }
 
 /** 投递账装配(纯函数,可测):产物关联行 × deliver_report 队列行 × im 回执 → 一行一投递记录。
- *  归属:effects 只看 kind=deliver_report(launch_worker 等不是投递回执);队列行按 payload.assignmentId 与关联行对齐,
- *  payload 坏 JSON/缺键时退回 once_key `deliver:<ticket>:<assignment>` 两段键反查(与 effects.once_key 幂等键同形,不混 actionRef: 词表)。
+ *  归属(#236/#289):effects 只看 kind=deliver_report(launch_worker 等不是投递回执);队列行与 im_notify 优先按
+ *  (assignmentId, target) 精确匹配(兼容旧单目标无 target 行回退),payload 坏 JSON/缺键时退回 once_key
+ *  `deliver:<ticket>:<assignment>:<target>`(或旧两段键)反查。
  *  状态:回执 sent_ts 在 或 队列行 done ⇒ 已投;failed ⇒ 失败;其余有行 ⇒ 在途;无行无回执 ⇒ 未投。 */
 export function buildDeliverRows(b: AuditBundleView): DeliverRow[] {
   const links = b.artifact_links ?? [];
   const notifies = b.im_notify ?? [];
   const effects = (b.effects ?? []).filter((e) => e.kind === "deliver_report");
-  const effectFor = (ticketId: string, asg: string) =>
-    effects.find((e) => {
+  const effectFor = (ticketId: string, asg: string, target: string) => {
+    const matchTarget = (e: (typeof effects)[number], exactTarget: boolean): boolean => {
       let payload: unknown = null;
       try {
         payload = JSON.parse(e.payload);
       } catch { /* 坏 payload = 不猜 */ }
-      if (payload && typeof payload === "object" && "assignmentId" in payload) return payload.assignmentId === asg;
-      return e.once_key === `deliver:${ticketId}:${asg}`;
-    }) ?? null;
+      if (payload && typeof payload === "object" && "assignmentId" in payload) {
+        if (payload.assignmentId !== asg) return false;
+        const pTarget = "target" in payload && typeof payload.target === "string" ? payload.target : "";
+        return exactTarget ? pTarget === target : pTarget === "";
+      }
+      return exactTarget && target
+        ? e.once_key === `deliver:${ticketId}:${asg}:${target}`
+        : e.once_key === `deliver:${ticketId}:${asg}`;
+    };
+    return (target ? effects.find((e) => matchTarget(e, true)) : undefined) ?? effects.find((e) => matchTarget(e, false)) ?? null;
+  };
+  const notifyFor = (asg: string, target: string) =>
+    (target ? notifies.find((n) => n.assignment_id === asg && n.target === target) : undefined)
+    ?? notifies.find((n) => n.assignment_id === asg && (!n.target || n.target === ""))
+    ?? null;
   return links.map((l) => {
-    const ef = l.assignment_id ? effectFor(l.ticket_id, l.assignment_id) : null;
-    const nt = notifies.find((n) => n.assignment_id === l.assignment_id) ?? null;
+    const ef = l.assignment_id ? effectFor(l.ticket_id, l.assignment_id, l.target) : null;
+    const nt = l.assignment_id ? notifyFor(l.assignment_id, l.target) : null;
     const state: DeliverRow["state"] = nt?.sent_ts || ef?.status === "done" ? "delivered" : ef?.status === "failed" ? "failed" : ef || nt ? "inflight" : "none";
     return {
       artifact: l.artifact_ref,

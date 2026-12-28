@@ -254,9 +254,10 @@ const effectRows = (once) => engine.db.$client.prepare("SELECT * FROM effects WH
   ok(await tickUntil(() => url !== "" && sent.some((s) => s.text.includes(url))), "链接经原渠道回推");
   const linkMsgs = () => sent.filter((s) => s.text.includes(url));
   ok(linkMsgs().every((s) => s.adapter === "im" && s.target === "dm1"), "回推走发起渠道(im:dm1,不走旁路渠道)");
-  // im_notify 恰好一次:回推行强制重放 → 不重发
-  engine.db.$client.prepare("UPDATE effects SET status='pending', next_ts=? WHERE once_key=?").run(new Date().toISOString(), `deliver:mr:${t.ticketId}`);
-  ok(await tickUntil(() => effectRows(`deliver:mr:${t.ticketId}`)[0]?.status === "done"), "回推效果重放收口");
+  // im_notify 恰好一次:回推行强制重放 → 不重发(#289 统一 once_key `deliver:<ticketId>:mr_link:<target>`)
+  const mrOnceKey = `deliver:${t.ticketId}:mr_link:im:dm1`;
+  engine.db.$client.prepare("UPDATE effects SET status='pending', next_ts=? WHERE once_key=?").run(new Date().toISOString(), mrOnceKey);
+  ok(await tickUntil(() => effectRows(mrOnceKey)[0]?.status === "done"), "回推效果重放收口");
   await sleep(50);
   ok(linkMsgs().length === 1, "im_notify 恰好一次(重放不重发)");
 

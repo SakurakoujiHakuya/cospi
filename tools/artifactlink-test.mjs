@@ -1,12 +1,11 @@
-// Report↔Artifact 关联面自验(issue#180):一产物 N 目标互不挤 + 重放 dedup + 缺文件/摘要不符/跨边界 ⇒ 拒 + 点名。
-// 落点:不动 effects.once_key(单目标形状 + 3 条链拿它出断言),多目标落在 report_artifact(主键含 target)。
+// Report↔Artifact 关联面自验(issue#180/#289):一产物 N 目标互不挤 + targetsForArtifact 反查 + 重放 dedup + 缺文件/摘要不符/跨边界 ⇒ 拒 + 点名。
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { openDb } from "../packages/core/src/index.ts";
 import { LocalAssetStore } from "../packages/core/src/assets.ts";
-import { putArtifactLink, listArtifactLinks, auditArtifactLinks, purgeArtifactLinks } from "../packages/core/src/artifactlink.ts";
+import { putArtifactLink, listArtifactLinks, targetsForArtifact, auditArtifactLinks, purgeArtifactLinks } from "../packages/core/src/artifactlink.ts";
 
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 let pass = 0;
@@ -30,6 +29,7 @@ const past = "2020-01-01T00:00:00.000Z";
   ok(putArtifactLink(db, { ...base, target: "im:u2" }).inserted, "①第二个 target 独立成行(相斥就会并成一行)");
   ok(putArtifactLink(db, { ...base, target: "im:u1" }).deduped, "①同 target 重放 = dedup(与 once_key 同语义)");
   ok(listArtifactLinks(db, { artifactRef: "reports/t1/diff.md" }).length === 2, "①两 target = 两行");
+  ok(targetsForArtifact(db, "reports/t1/diff.md").join(",") === "im:u1,im:u2", "①targetsForArtifact 反查「这个产物投给了谁」");
   ok(purgeArtifactLinks(db, {}) === 0, "①purge 空条件不清表(防手滑)");
   ok(listArtifactLinks(db, { ticketId: "t1" }).length === 2, "①按 ticket 过滤仍两行");
 }

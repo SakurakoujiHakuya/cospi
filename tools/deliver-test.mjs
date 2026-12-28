@@ -21,14 +21,13 @@ const state = mkdtempSync(join(tmpdir(), "deliver-"));
 const engine = new Engine(state);
 const iso = (msAgo = 0) => new Date(Date.now() - msAgo).toISOString();
 
-// 三类行直插(不依赖真模型出口)。im_notify 渠道侧懒建(新 Engine 可能没有)⇒ 先建表,与渠道适配器裸 DDL 同形。
-engine.db.$client.exec("CREATE TABLE IF NOT EXISTS im_notify(ticket_id TEXT NOT NULL, assignment_id TEXT NOT NULL, sent_ts TEXT, claim_ts TEXT, PRIMARY KEY(ticket_id, assignment_id))");
+// 三类行直插(不依赖真模型出口)。im_notify 由 core migrate 建齐(PK ticket_id,assignment_id,target)。
 const link = (ticketId, asg, ref, target) =>
   engine.db.$client
     .prepare("INSERT INTO report_artifact(assignment_id, artifact_ref, target, ticket_id, kind, sha256, scope, ts) VALUES (?,?,?,?,?,?,?,?)")
     .run(asg, ref, target, ticketId, "file", "0".repeat(64), null, iso());
-const notify = (ticketId, asg, sent) =>
-  engine.db.$client.prepare("INSERT INTO im_notify(ticket_id, assignment_id, sent_ts, claim_ts) VALUES (?,?,?,?)").run(ticketId, asg, sent, iso());
+const notify = (ticketId, asg, target, sent) =>
+  engine.db.$client.prepare("INSERT INTO im_notify(ticket_id, assignment_id, target, sent_ts, claim_ts) VALUES (?,?,?,?,?)").run(ticketId, asg, target, sent, iso());
 const effect = (kind, payload, status, attempts, onceKey) =>
   engine.db.$client
     .prepare("INSERT INTO effects(kind, payload, status, attempts, next_ts, last_error, once_key, priority) VALUES (?,?,?,?,?,?,?,0)")
@@ -39,18 +38,20 @@ const { ticketId: t1, assignmentId: asg1 } = engine.submit({ text: "投递账探
 const { ticketId: t2 } = engine.submit({ text: "投递账探针 B", user: "alice", channel: "test" });
 const { ticketId: t3, assignmentId: asg3 } = engine.submit({ text: "跨 user 探针 TOP-SECRET-TEXT", user: "bob", channel: "test" });
 
-// t1 投递账:a.md → 两目标(asg1 效果 done ×1,im 回执已发)+ b.md 票级关联(无效果无回执)+ c.md(占位在途,重试 ×2)
+// t1 投递账:a.md → 两目标(asg1 每目标独立 im_notify + deliver_report once_key)+ b.md 票级关联(无效果无回执)+ c.md(占位在途,重试 ×2)
 link(t1, asg1, "report/a.md", "im:feishu:chat1");
 link(t1, asg1, "report/a.md", "im:slack:chan2");
 link(t1, "", "notes/b.md", "");
 link(t1, "asg-ghost", "notes/c.md", "im:feishu:chat1");
-notify(t1, asg1, iso());
-notify(t1, "asg-ghost", null);
-effect("deliver_report", { ticketId: t1, assignmentId: asg1 }, "done", 1, `deliver:${t1}:${asg1}`);
-effect("deliver_report", { ticketId: t1, assignmentId: "asg-ghost" }, "pending", 2, `deliver:${t1}:asg-ghost`);
+notify(t1, asg1, "im:feishu:chat1", iso());
+notify(t1, asg1, "im:slack:chan2", iso());
+notify(t1, "asg-ghost", "im:feishu:chat1", null);
+effect("deliver_report", { ticketId: t1, assignmentId: asg1, target: "im:feishu:chat1" }, "done", 1, `deliver:${t1}:${asg1}:im:feishu:chat1`);
+effect("deliver_report", { ticketId: t1, assignmentId: asg1, target: "im:slack:chan2" }, "done", 1, `deliver:${t1}:${asg1}:im:slack:chan2`);
+effect("deliver_report", { ticketId: t1, assignmentId: "asg-ghost", target: "im:feishu:chat1" }, "pending", 2, `deliver:${t1}:asg-ghost:im:feishu:chat1`);
 // t3(他人票)也有产物行与回执:403 若泄漏,响应体会带上这些内容
 link(t3, asg3, "secret/x.md", "im:feishu:chat9");
-effect("deliver_report", { ticketId: t3, assignmentId: asg3 }, "done", 1, `deliver:${t3}:${asg3}`);
+effect("deliver_report", { ticketId: t3, assignmentId: asg3, target: "im:feishu:chat9" }, "done", 1, `deliver:${t3}:${asg3}:im:feishu:chat9`);
 
 // 1) 空库形状:装配函数空入参不抛;空库票 → 三类行空数组
 {
@@ -91,8 +92,8 @@ const base = `http://127.0.0.1:${srv.address().port}`;
   const r1 = await fetch(`${base}/panel/audit?ticket=${t1}`, { headers: { "x-test-principal": "alice:chat" } });
   ok(r1.status === 200, `满库(票主读)200(got ${r1.status})`);
   const j1 = await r1.json();
-  ok(j1.artifact_links.length === 4 && j1.im_notify.length === 2 && j1.effects.length === 3,
-    `满库:三类行非空(4/2/3,launch_worker 也在 effects 里,got ${j1.artifact_links.length}/${j1.im_notify.length}/${j1.effects.length})`);
+  ok(j1.artifact_links.length === 4 && j1.im_notify.length === 3 && j1.effects.length === 4,
+    `满库:三类行非空(4/3/4,每目标独立 im_notify 与 deliver_report,launch_worker 也在 effects 里,got ${j1.artifact_links.length}/${j1.im_notify.length}/${j1.effects.length})`);
   const rows = buildDeliverRows(j1);
   ok(rows.length === 4, `投递账:一行一投递记录(4 行,got ${rows.length})`);
   const a = rows.filter((r) => r.artifact === "report/a.md");
@@ -125,8 +126,8 @@ const base = `http://127.0.0.1:${srv.address().port}`;
   const { ticketId: t4 } = engine.submit({ text: "clamp 探针", user: "alice", channel: "test" });
   for (let i = 0; i < 600; i++) {
     link(t4, `asg-f${i}`, `f/${i}.md`, "im:x:y");
-    notify(t4, `asg-f${i}`, iso());
-    effect("deliver_report", { ticketId: t4, assignmentId: `asg-f${i}` }, "done", 1, `deliver:${t4}:asg-f${i}`);
+    notify(t4, `asg-f${i}`, "im:x:y", iso());
+    effect("deliver_report", { ticketId: t4, assignmentId: `asg-f${i}`, target: "im:x:y" }, "done", 1, `deliver:${t4}:asg-f${i}:im:x:y`);
   }
   const j4 = await (await fetch(`${base}/panel/audit?ticket=${t4}`, { headers: { "x-test-principal": "alice:chat" } })).json();
   ok(j4.artifact_links.length === 500 && j4.im_notify.length === 500 && j4.effects.length === 500,

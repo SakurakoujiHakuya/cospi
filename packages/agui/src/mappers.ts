@@ -129,12 +129,13 @@ export function foldDocText(events: AGUIEventList): string {
  * 入侧 C(整份):AG-UI 事件数组 → 内部 `AGUIChannelMessage`(整份转发半边)。
  * 4 形没有 `content` ⇒ 内容靠 `textOf` 反查;`subagentRunId` 只做归属/审计标注(**不自动接受**,#142 白名单)。
  */
-export function aguiToChannelMessage(events: AGUIEventList, opts: { ticketId?: string; assignmentId?: string } = {}): AGUIChannelMessage & { onceKey?: string } {
+export function aguiToChannelMessage(events: AGUIEventList, opts: { ticketId?: string; assignmentId?: string; target?: string } = {}): AGUIChannelMessage & { onceKey?: string } {
   const text = foldDocText(events);
   const subagentRunId = events.map((e) => e[AGUI_KEYS.SUBAGENT_RUN]).find((v) => typeof v === "string") as string | undefined;
   const call = events.find((e) => e.type === "TOOL_CALL_RESULT" || e.type === "TOOL_CALL_CHUNK");
   const callId = call === undefined ? undefined : (keyOf(call) ?? undefined);
-  const onceKey = opts.ticketId !== undefined && opts.assignmentId !== undefined ? `deliver:${opts.ticketId}:${opts.assignmentId}` : undefined;
+  const target = typeof opts.target === "string" && opts.target.trim() !== "" ? opts.target.trim() : "";
+  const onceKey = opts.ticketId !== undefined && opts.assignmentId !== undefined ? `deliver:${opts.ticketId}:${opts.assignmentId}${target ? `:${target}` : ""}` : undefined;
   if (callId !== undefined && callId !== "") return { kind: "call", content: text, callId, ...(onceKey === undefined ? {} : { onceKey }) };
   return { kind: "message", content: text, ...(onceKey === undefined ? {} : { onceKey }), ...(subagentRunId === undefined ? {} : { subagentRunId }) };
 }

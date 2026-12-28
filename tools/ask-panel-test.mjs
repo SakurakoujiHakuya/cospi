@@ -112,7 +112,7 @@ console.log("① admin 带数据回贴 + 票可回溯全链");
   ok(rows[0].tokens_in === 100 && rows[0].basis === "settled", "①模型开销入 settled 账(网关实测)");
   ok(b.events.some((e) => e.type === "ticket.created"), "①建票事件留痕");
   ok(b.timeline.map((s) => s.stage).join(">").includes("working"), "①阶段流水含 working(执行体真跑了)");
-  ok(effectKeys().includes(`deliver:${t.id}:${asg.id}`), "①deliver_report once_key=同一次派遣至多一行(#89 语义)");
+  ok(effectKeys().includes(`deliver:${t.id}:${asg.id}:${t.channel}`), "①deliver_report once_key=每目标同一次派遣至多一行(#89/#289 语义)");
   // 与 #87 全链视图同源:/v1/admin/trace 一条时间线
   const tr = await (await fetch(`${base}/v1/admin/trace?ticket=${t.id}`, { headers: { authorization: "Bearer admin-tok" } })).json();
   const kinds = new Set((tr.chain ?? []).map((n) => n.kind));

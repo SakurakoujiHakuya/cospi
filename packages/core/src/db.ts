@@ -58,7 +58,9 @@ export function migrate(db: Db): void {
     hop_count INTEGER NOT NULL DEFAULT 0, origin_node TEXT,
     parent_id TEXT, sub_policy TEXT, on_behalf_of TEXT,
     -- issue#131 回执链:派生本票的那条动作回执引用(与 schema.ts 逐列对齐)。
-    action_ref TEXT
+    action_ref TEXT,
+    -- issue#289 多目标交付:JSON 字符串数组(null=单目标沿用 channel)。
+    deliver_targets TEXT
   );
   CREATE TABLE IF NOT EXISTS assignment (
     id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL,
@@ -94,7 +96,7 @@ export function migrate(db: Db): void {
     attempts INTEGER NOT NULL DEFAULT 0, next_ts TEXT NOT NULL, last_error TEXT,
     once_key TEXT, priority INTEGER NOT NULL DEFAULT 0
   );
-  /* 一产物 N deliver:主键含 target(= 单目标 deliver 一行的关联面);deliver 幂等键形状保持两段。 */
+  /* 一产物 N deliver(issue#180/#289):主键含 target,与 im_notify 复合主键及 deliver:<ticket>:<assignment>:<target> 幂等键对齐。 */
   CREATE TABLE IF NOT EXISTS report_artifact (
     assignment_id TEXT NOT NULL, artifact_ref TEXT NOT NULL, target TEXT NOT NULL,
     ticket_id TEXT NOT NULL, kind TEXT, sha256 TEXT, scope TEXT, ts TEXT NOT NULL,
@@ -252,9 +254,64 @@ export function migrate(db: Db): void {
   "ALTER TABLE resource_catalog ADD COLUMN card TEXT",
   "ALTER TABLE resource_grant ADD COLUMN expires_ts TEXT",
   "ALTER TABLE resource_grant ADD COLUMN granted_by TEXT",
+  "ALTER TABLE ticket ADD COLUMN deliver_targets TEXT",
  ]) {
     try {
       db.$client.exec(alter);
     } catch { /* 列已存在 */ }
+  }
+  ensureImNotifyTable(db);
+}
+
+/**
+ * issue#289 im_notify 表初始化与加法迁移(⚠ DDL 不可移植点):
+ * - 新库直接建复合主键 PRIMARY KEY(ticket_id, assignment_id, target);
+ * - 老库(无 target 列或 target 未进 PK)在事务内重建表并保留既有行(用 ticket.channel 回填 target,查不到回退 ''),
+ *   升级后已发回执仍幂等,不丢数据也不允许重复投递。
+ */
+export function ensureImNotifyTable(db: Db): void {
+  let cols: { name: string; pk: number }[] = [];
+  try {
+    cols = db.$client.prepare("PRAGMA table_info(im_notify)").all() as { name: string; pk: number }[]; // ⚠ 不可移植点
+  } catch { /* 表不存在 */ }
+  if (cols.length === 0) {
+    db.$client.exec(
+      "CREATE TABLE IF NOT EXISTS im_notify(ticket_id TEXT NOT NULL, assignment_id TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', sent_ts TEXT, claim_ts TEXT, PRIMARY KEY(ticket_id, assignment_id, target))",
+    );
+    return;
+  }
+  const hasAssignment = cols.some((c) => c.name === "assignment_id");
+  const hasTarget = cols.some((c) => c.name === "target");
+  const targetIsPk = cols.some((c) => c.name === "target" && c.pk > 0);
+  if (!hasAssignment) {
+    db.$client.exec("DROP TABLE im_notify");
+    db.$client.exec(
+      "CREATE TABLE im_notify(ticket_id TEXT NOT NULL, assignment_id TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', sent_ts TEXT, claim_ts TEXT, PRIMARY KEY(ticket_id, assignment_id, target))",
+    );
+    return;
+  }
+  if (hasTarget && targetIsPk) return;
+  db.$client.exec("BEGIN IMMEDIATE"); // ⚠ 不可移植点
+  try {
+    db.$client.exec(
+      "CREATE TABLE im_notify__new(ticket_id TEXT NOT NULL, assignment_id TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', sent_ts TEXT, claim_ts TEXT, PRIMARY KEY(ticket_id, assignment_id, target))",
+    );
+    if (hasTarget) {
+      db.$client.exec(
+        "INSERT OR IGNORE INTO im_notify__new(ticket_id, assignment_id, target, sent_ts, claim_ts) SELECT ticket_id, assignment_id, COALESCE(target, ''), sent_ts, claim_ts FROM im_notify",
+      );
+    } else {
+      db.$client.exec(
+        "INSERT OR IGNORE INTO im_notify__new(ticket_id, assignment_id, target, sent_ts, claim_ts) SELECT n.ticket_id, n.assignment_id, COALESCE(t.channel, ''), n.sent_ts, n.claim_ts FROM im_notify n LEFT JOIN ticket t ON t.id = n.ticket_id",
+      );
+    }
+    db.$client.exec("DROP TABLE im_notify");
+    db.$client.exec("ALTER TABLE im_notify__new RENAME TO im_notify");
+    db.$client.exec("COMMIT"); // ⚠ 不可移植点
+  } catch (e) {
+    try {
+      db.$client.exec("ROLLBACK"); // ⚠ 不可移植点
+    } catch { /* ignore */ }
+    throw e;
   }
 }
