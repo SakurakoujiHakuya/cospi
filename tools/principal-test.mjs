@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { Engine } from "../packages/core/src/engine.ts";
 import { makeAuthGate, createGwServer } from "../packages/modelgw/src/index.ts";
 import { adminRouter } from "../packages/cli/src/routes.ts";
-import { LOCAL_ALIAS, LOCAL_SESSION_LABEL, checkPrincipal, issueToken, localSessionTicket, readPrincipals } from "../packages/cli/src/tokens.ts";
+import { LOCAL_ALIAS, checkPrincipal, issueToken, readPrincipals } from "../packages/cli/src/tokens.ts";
 
 let fails = 0;
 const ok = (c, m) => {
@@ -85,14 +85,17 @@ async function serve({ home, principals, people }) {
   rmSync(home2, { recursive: true, force: true });
 }
 
-// ---- ③ 单人实例:免登录面照用(person 表空 ⇒ 不因加了校验就打断个人模式) ----
+// ---- ③ 单人实例:local 别名豁免照用(person 表空 ⇒ 不因加了校验就打断个人模式) ----
 {
   const home = mkdtempSync(join(tmpdir(), "principal-"));
   const engine = new Engine(home);
   ok(engine.persons().length === 0, "③ 单人实例的 person 表本来就是空的");
-  const issued = issueToken(home, { user: LOCAL_ALIAS, scope: "chat", label: LOCAL_SESSION_LABEL, ttlHours: 720 });
+  const issued = issueToken(home, { user: LOCAL_ALIAS, scope: "chat", label: "本地会话票", ttlHours: 720 });
   ok(issued.tokens.length === 1, "③ 单人实例仍该能签出会话票");
-  ok(localSessionTicket(home).ok === true, "③ 免登录面的取票口不受校验影响");
+  // 别名豁免的真义在**非空**名单上:空表走的是 persons.length===0 那条短路,证明不了豁免还活着。
+  const roster = [{ id: "alice", role: "user" }];
+  ok(checkPrincipal(roster, LOCAL_ALIAS, "chat").ok === true, "③ 名单非空且不含 local 时,local 别名仍豁免(个人模式不被签发校验打断)");
+  ok(checkPrincipal(roster, "bob", "chat").ok === false, "③ 对照:名单外的名字仍被拒(豁免只给 local 别名一个)");
   rmSync(home, { recursive: true, force: true });
   void engine;
 }
