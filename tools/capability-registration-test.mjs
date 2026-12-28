@@ -17,19 +17,23 @@ const ok = (c, m) => {
   }
 };
 
-const zh = readFileSync(join(root, "docs/plugin-dev.md"), "utf8");
-const en = readFileSync(join(root, "docs/en/plugin-dev.md"), "utf8");
+// 开发指南只讲怎么写插件,口径表不在那儿重抄:四类对象的登记口径住在能力事实表(capabilities)里,
+// 指南侧只留 `requires_host` 词表本身。两处各查各的,谁搬家了都不会假绿。
+const guideZh = readFileSync(join(root, "docs/plugin-dev.md"), "utf8");
+const guideEn = readFileSync(join(root, "docs/en/plugin-dev.md"), "utf8");
+const catalogZh = readFileSync(join(root, "docs/capabilities.md"), "utf8");
+const catalogEn = readFileSync(join(root, "docs/en/capabilities.md"), "utf8");
 const vocab = [...HOST_CAPABILITIES];
 
 // ── ① 词面与口径短语零漂移(全链 grep 纪律) ─────────────────────────────────────────
-for (const [label, doc] of [["zh", zh], ["en", en]]) {
+for (const [label, doc] of [["zh", guideZh], ["en", guideEn]]) {
   for (const w of vocab) ok(doc.includes(w), `词表 ${label}: "${w}" 在能力位清单`);
 }
 for (const phrase of ["由外部调度触发", "ACP 网络注册", "警告不硬拦", "可选能力位"]) {
-  ok(zh.includes(phrase), `登记口径短语(zh)零漂移: ${phrase}`);
+  ok(catalogZh.includes(phrase), `登记口径短语(zh)零漂移: ${phrase}`);
 }
 for (const phrase of ["externally scheduled", "ACP network registration", "never hard-blocks", "optional capability position"]) {
-  ok(en.includes(phrase), `登记口径短语(en)零漂移: ${phrase}`);
+  ok(catalogEn.includes(phrase), `登记口径短语(en)零漂移: ${phrase}`);
 }
 
 // ── ② 上游镜像对账(模板仓 filter.mjs 词表、市场条目 requires_host;检出在场才对) ──────
