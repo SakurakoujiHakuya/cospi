@@ -1,6 +1,6 @@
 {
   "name": "@cospi/modelgw",
-  "version": "0.8.27",
+  "version": "0.8.28",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
