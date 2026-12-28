@@ -277,6 +277,13 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
   ok(revoked.status === 200, `⑦撤销走同一条口(got ${revoked.status})`);
   ok(JSON.stringify(viewScopeOf(mockReq("GET", undefined, ALICE), new Grants(engine.db)).delegates) === JSON.stringify(["bob"]), "⑦撤销委托后立刻夹回「只看本人 + 仍被委托的那个人」");
 
+  // 裸名读者在两条写面上同法归一:此前权限项面归一、委托面不归一 ⇒ 同一语义两种结果,
+  // 而 /v1/delegations 这条恰好是面板与 CLI 教用户写裸名那条 ⇒ 静默 no-op 没人发现。
+  const bareIssued = await daemon("/v1/admin/permissions", { method: "POST", body: JSON.stringify({ action: "grant", subject: "erin", resource: "perm:read.person:dave" }), principal: ROOT });
+  ok(bareIssued.status === 200 && bareIssued.json().grant?.subject === "person:erin", `⑦权限项写面也把裸名归一成 person:<名>(got ${bareIssued.status}:${bareIssued.text.slice(0, 90)})`);
+  const bareListed = await daemon("/v1/admin/permissions", { principal: ROOT });
+  ok(bareListed.json().delegations?.some((d) => d.subject === "person:erin" && d.person === "dave"), `⑦归一后的键在持有清单上查得到:${bareListed.text.slice(0, 120)}`);
+
   // 过期即收回(不必谁来撤),与 read.all 同口径:丁那条已经过期 ⇒ 委托集合里不该有 dave。
   grants().grant("person:alice", "perm:read.person:dave", "read", undefined, { expires: "2020-01-01T00:00:00.000Z" });
   ok(JSON.stringify(viewScopeOf(mockReq("GET", undefined, ALICE), new Grants(engine.db)).delegates) === JSON.stringify(["bob"]), "⑦过期的委托行不算委托");
@@ -326,6 +333,14 @@ const revoke = (subject) => new Grants(engine.db, { truth: { path: join(home, "c
   const evs = engine.db.$client.prepare("SELECT type, subject, data FROM domain_events WHERE type LIKE 'delegation.%'").all();
   ok(evs.length === 2 && evs.every((e) => e.subject === "person:alice"), `⑧授予/撤销各落一条域事件,挂在被放开的人名下:${JSON.stringify(evs.map((e) => `${e.type}/${e.subject}`))}`);
   ok(JSON.parse(evs[0].data).by === "alice" && JSON.parse(evs[0].data).reader === "person:assistant", `⑧域事件带「谁给的 + 给谁」:${evs[0].data}`);
+
+  // 裸名读者:面板「谁可管我」那条输入框的占位符教的就是裸名 ⇒ 它必须真的生效,不能落成一行永不匹配的授权。
+  const ASSISTANT2 = { user: "assistant2", scope: "chat" };
+  const bare = await daemon("/v1/delegations", { method: "POST", body: JSON.stringify({ action: "grant", subject: "assistant2" }), principal: ALICE });
+  ok(bare.status === 200 && bare.json().delegation?.subject === "person:assistant2", `⑧裸名读者归一成 person:<名> 才落库(got ${bare.status}:${bare.text.slice(0, 90)})`);
+  ok(viewScopeOf(mockReq("GET", undefined, ASSISTANT2), grants()).delegates.includes("alice"), "⑧裸名读者也立刻进读者视野(不在写面静默 no-op)");
+  const bareBack = await daemon("/v1/delegations", { method: "POST", body: JSON.stringify({ action: "revoke", subject: "assistant2" }), principal: ALICE });
+  ok(bareBack.status === 200 && !viewScopeOf(mockReq("GET", undefined, ASSISTANT2), grants()).delegates.includes("alice"), `⑧裸名形发得出也收得回(got ${bareBack.status})`);
 }
 
 // ---- ⑨ 委托写档 perm:op.person:<id>:同一条自管面放开「动手」,与「只看」分档 ----

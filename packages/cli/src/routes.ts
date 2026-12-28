@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, operableTo, READ_ALL_RESOURCE, READ_PERSON_PREFIX, OP_PERSON_PREFIX, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
+import { isEventSource, isPrincipal, isSharedTicket, isAdmin, viewScopeOf, visibleTo, operableTo, READ_ALL_RESOURCE, READ_PERSON_PREFIX, OP_PERSON_PREFIX, normalizeGrantSubject, principalOf, enumerateIgnored, isSensitivePath, isTemplateConfigPath, findSecretText, resolveIgnoredPath, resolveRuntime, schema, eq, and, or, desc, sql, inArray, count, gte, lt, resolveRoute, parseChatConfig, parseOutputConfig, resolveChannelOutput, listFormatsForChannel, getFormatForChannel, Grants, ResourceResolver, importGrantsText, loadResources, type ChatConfig, type Engine, type TicketRow, type OutputConfig, type WorkspaceStore, type DriftGuard, type OtlpConfig, type RoutesConfig } from "@cospi/core";
 import { checkPrincipal, issueToken, localSessionTicket, maskToken, readPrincipals, revokeScopeForUser, revokeToken, rotateToken, requestMode, canRequestScope, readTokenRequests, writeTokenRequests, tokenByLabel, TOKEN_TTL_HOURS, cookieMaxAgeSeconds, type TokenScope } from "./tokens.ts";
 import { OPENAPI_SPEC } from "./openapi.ts";
 import { findSkillEntry, listSkillEntries, type SkillScope } from "./skills.ts";
@@ -2313,7 +2313,8 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       sendJson(res, 400, { error: "subject 必填且必须是具名主体(person:<名> 或 group:@<组>)" });
       return true;
     }
-    const target = subject.startsWith("person:") || subject.startsWith("group:") ? subject : `person:${subject}`;
+    // 与 Grants 的存储键同一份归一:裸名补 `person:`、`@组` 补 `group:@组`(否则裸名落库后永远匹配不上读者)。
+    const target = normalizeGrantSubject(subject);
     const resource = permissionResource(pbody.resource);
     if (!resource.ok) {
       sendJson(res, 400, { error: resource.error });
@@ -2404,11 +2405,14 @@ function readGrantsTruth(path: string): { subject: string; resource_id: string; 
       sendJson(res, 400, { error: "action 只认 grant|revoke" });
       return true;
     }
-    const reader = typeof dbody.subject === "string" ? dbody.subject.trim() : "";
-    if (!reader || reader === "*") {
+    const readerRaw = typeof dbody.subject === "string" ? dbody.subject.trim() : "";
+    if (!readerRaw || readerRaw === "*") {
       sendJson(res, 400, { error: "subject(读者)必填且必须是具名主体(person:<名> 或 group:@<组>)" });
       return true;
     }
+    // 读者键与 /v1/admin/permissions 同法先归一:裸名 `assistant` 落库后匹配不上任何读者(读面按
+    // `person:<id>` 查),会写成「发出去了但永不生效」的哑授权 ⇒ 这里先归一再落。
+    const reader = normalizeGrantSubject(readerRaw);
     // 被读者缺省 = 调用方自己(「放开我的数据给谁」);要写别人的名字得是管理档。
     const owner = typeof dbody.person === "string" && dbody.person.trim() ? dbody.person.trim() : caller;
     if (!admin && owner !== caller) {

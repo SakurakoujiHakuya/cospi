@@ -71,9 +71,20 @@ function normalizeGroup(group: string): string {
   return name.startsWith("@") ? name : `@${name}`;
 }
 
-/** subject 归一:组段统一 `@name`;person:* 原样。 */
-function normalizeSubject(subject: string): string {
-  return subject.startsWith("group:") ? `group:${normalizeGroup(subject.slice(6))}` : subject;
+/**
+ * subject 归一:裸名补 `person:` 前缀,组段统一 `@name` 前缀(`eng` ≡ `@eng` ≡ `group:eng`),`*` 原样。
+ *
+ * 读取面(`subjectKeys`)只按 `["*", "person:<id>", "group:@<组>"]` 三种键查行。裸名原样落库 = 这一行
+ * 永远匹配不上任何读者 ⇒ 授权「写进去了但永不生效」,而且查得出那一行、查不出「为什么没生效」。
+ * 所以存储与匹配共用这一份归一:裸名 `alice` 与 `person:alice` 是同一行,`@dev` 与 `group:@dev` 也是。
+ */
+export function normalizeGrantSubject(subject: string): string {
+  const t = subject.trim();
+  if (t === "*") return t;
+  if (t.startsWith("group:")) return `group:${normalizeGroup(t.slice(6))}`;
+  if (t.startsWith("person:")) return t;
+  if (t.startsWith("@")) return `group:${normalizeGroup(t)}`;
+  return `person:${t}`;
 }
 
 function toResource(r: { id: string; type: string; path: string; title: string | null; description: string | null; version: string | null }): Resource {
@@ -130,7 +141,7 @@ export function importGrantsText(db: Db, text: string, source: string): number {
     if (e.expires !== undefined && typeof e.expires !== "string") throw new Error(`grants 真源条目坏: ${JSON.stringify(e).slice(0, 120)}`);
     if (e.by !== undefined && typeof e.by !== "string") throw new Error(`grants 真源条目坏: ${JSON.stringify(e).slice(0, 120)}`);
     grants.set(`${e.subject}\u0000${e.resource_id}`, {
-      subject: normalizeSubject(e.subject),
+      subject: normalizeGrantSubject(e.subject),
       resource_id: e.resource_id,
       level: e.level,
       expires_ts: typeof e.expires === "string" ? e.expires : null,
@@ -249,7 +260,7 @@ export class Grants {
    * `opts.expires`=ISO 过期时刻(不给=不过期),`opts.by`=授予者(审计要答得出「谁给的」)。
    */
   grant(subject: string, resourceId: string, level: GrantLevel, note?: string, opts: { expires?: string; by?: string } = {}): void {
-    const s = normalizeSubject(subject);
+    const s = normalizeGrantSubject(subject);
     const existing = this.db.select().from(resourceGrant).where(and(eq(resourceGrant.subject, s), eq(resourceGrant.resource_id, resourceId))).get();
     if (existing) {
       this.db.update(resourceGrant)
@@ -265,7 +276,7 @@ export class Grants {
   }
 
   revoke(subject: string, resourceId: string): boolean {
-    const s = normalizeSubject(subject);
+    const s = normalizeGrantSubject(subject);
     const existing = this.db.select({ id: resourceGrant.id }).from(resourceGrant).where(and(eq(resourceGrant.subject, s), eq(resourceGrant.resource_id, resourceId))).get();
     if (!existing) return false;
     this.db.delete(resourceGrant).where(eq(resourceGrant.id, existing.id)).run();
@@ -322,7 +333,7 @@ export class Grants {
     const groups = personId === null
       ? []
       : this.db.select({ g: personGroup.group_name }).from(personGroup).where(eq(personGroup.person_id, personId)).all()
-        .map((r) => normalizeSubject(`group:${r.g}`));
+        .map((r) => normalizeGrantSubject(`group:${r.g}`));
     return ["*", ...(personId === null ? [] : [`person:${personId}`]), ...groups];
   }
 
@@ -410,18 +421,17 @@ export class Grants {
   /**
    * 按人委托写:该主体**此刻在效**持有对某个人的写委托吗(写档判定,与 `delegatedPeople` 的读档分开)。
    *
+   * 只认 `level === "use"` 的行:`perm:op.person:<id>` 这条权限项答的就是「动得了手吗」,`read` 档答的是
+   * 「看得了账」(走 `READ_PERSON_PREFIX`)。缺这道阈值,`grant add person:x perm:op.person:alice --level read`
+   * 造出来的行照样解锁写 ⇒ 「读与写两条判定各答一次」成了一句空话。
+   *
    * 比 `holdsPermission` 更严:① 只认具名 subject(`*` 通配主体不算);② **不吃资源通配行 `*`**——
    * `*` 解锁的是「全部权限项」,在这里等于给「对所有人的票都能动手」开一个可授予的通配态,
    * 与「委托只落到具体的人」矛盾,所以整条排除;③ 过期行不算(同 `delegatedPeople`)。
    */
-  holdsOperation(subject: string, personId: string, at: string = now()): GrantLevel | null {
+  holdsOperation(subject: string, personId: string, at: string = now()): boolean {
     const resourceId = `${OP_PERSON_PREFIX}${personId}`;
-    let best: GrantLevel | null = null;
-    for (const g of this.matching(subject, resourceId, at)) {
-      if (g.subject === "*" || g.resource_id !== resourceId) continue;
-      if (best === null || RANK[g.level] > RANK[best]) best = g.level;
-    }
-    return best;
+    return this.matching(subject, resourceId, at).some((g) => g.subject !== "*" && g.resource_id === resourceId && g.level === "use");
   }
 
   /** 悬空 grant:resource_id 已不在 catalog(删资源后的引用完整性)。`*` 通配行与 `perm:` 权限项恒不悬空(都不在扫描面里)。 */

@@ -238,6 +238,12 @@ async function daemon(path, { method = "GET", body, principal } = {}) {
   ok(!operableTo(mockReq("GET", undefined, ALICE), "bob", grants()), "⑥撤销后立刻不再持有写委托");
   ok((await reply({ ticket_id: tB.ticketId, choice: "继续" }, ALICE)).status === 403, "⑥撤销后下一个请求就 403");
 
+  // 档位阈值:挂在 perm:op.person:<id> 上的 read 档不算写委托 —— 那条权限项答的是「动得了手吗」,
+  // read 档没回答这个问题(它答的是「看得了账」,那条走 perm:read.person:<id>)。
+  grants().grant("person:mallory", "perm:op.person:bob", "read", "档位给错了");
+  ok(!operableTo(mockReq("GET", undefined, MALLORY), "bob", grants()), "⑥op 权限项只给到 read 档 ⇒ 仍不算写委托");
+  grants().revoke("person:mallory", "perm:op.person:bob");
+
   // 通配态不给:`*` 资源行解锁的是「全部权限项」,在这里也不算写委托(否则「对所有人的票都能动手」可授予)。
   grants().grant("person:mallory", "*", "use", "默认放行基线");
   ok(!operableTo(mockReq("GET", undefined, MALLORY), "bob", grants()), `⑥\`*\` 通配行不算写委托:${JSON.stringify(operableTo(mockReq("GET", undefined, MALLORY), "bob", grants()))}`);

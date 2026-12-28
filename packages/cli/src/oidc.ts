@@ -60,7 +60,7 @@ export interface FetchResponse {
   text(): Promise<string>;
 }
 
-export type FetchLike = (url: string, init: { headers?: Record<string, string>; method?: string; body?: string }) => Promise<FetchResponse>;
+export type FetchLike = (url: string, init: { headers?: Record<string, string>; method?: string; body?: string; signal?: AbortSignal }) => Promise<FetchResponse>;
 
 export interface OidcDeps {
   /** 测试缝:注入本地 mock IdP 或改写成不出网的 fetch。 */
@@ -78,6 +78,23 @@ const fail = (error: string): OidcFail => ({ ok: false, error });
 
 /** 60s 时钟容差,与 oauth.ts 同值:两侧对同一个 IdP 的宽容度不该不一样。 */
 const SKEW_S = 60;
+
+/**
+ * 四个出网出口(Discovery / JWKS / Token / userinfo)共用的超时(秒)。
+ *
+ * 没有超时 = IdP 挂住时登录请求也一起挂住:连接、内存与那条登录会话一起吊着,且没有任何一行说「它卡住了」。
+ * 10 秒对一次健康的 Discovery/JWKS/token 交换足够(内网 IdP 通常 <1s),超时就响亮失败。
+ */
+const OUTBOUND_TIMEOUT_S = 10;
+
+/** 出网超时用的信号量;每次调用现取一个(信号是一次性的,复用会把下一次请求一起掐掉)。 */
+const timeoutSignal = (): AbortSignal => AbortSignal.timeout(OUTBOUND_TIMEOUT_S * 1000);
+
+/** 出网失败的统一措辞:超时单独点名,否则运维只看到一句「出网失败」分不清是拒了还是卡住了。 */
+const outboundError = (e: unknown): string => {
+  const m = e instanceof Error ? e.message : String(e);
+  return e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError") ? `出网超时(${OUTBOUND_TIMEOUT_S}s)或连接被中断:${m}` : m;
+};
 
 /** issuer 归一。尾斜杠差异会让 `iss` 比对与 Discovery 拼接双双失败,故在读取处一次定死。 */
 export function normalizeIssuer(issuer: string): string {
@@ -120,10 +137,21 @@ export class DiscoveryCache {
     return (this.deps.now ?? (() => Math.floor(Date.now() / 1000)))();
   }
 
-  /** 缓存命中直接回;否则出网取。`cfg.static_metadata` 存在 = 旁路,一次都不出网。 */
+  /**
+   * 缓存命中直接回;否则出网取。`cfg.static_metadata` 存在 = 旁路,一次都不出网。
+   *
+   * 旁路**不等于**跳过 issuer 一致性:静态元数据是为「内网 IdP 禁出网」开的,不是为「把端点指向另一个
+   * IdP」开的 ⇒ 文档里的 `issuer` 与配置写的对不上(或干脆没写)一律拒,与走 Discovery 那条同口径。
+   */
   async resolve(issuer: string, cfg: OidcConfig): Promise<OidcResult<OidcMetadata>> {
     const key = normalizeIssuer(issuer);
-    if (cfg.static_metadata) return { ok: true, value: cfg.static_metadata };
+    if (cfg.static_metadata) {
+      const staticIssuer = cfg.static_metadata.issuer;
+      if (typeof staticIssuer !== "string" || normalizeIssuer(staticIssuer) !== key) {
+        return fail(`static_metadata.issuer=${String(staticIssuer)} 与配置 issuer=${key} 不符(静态元数据也认 issuer)`);
+      }
+      return { ok: true, value: cfg.static_metadata };
+    }
     const ttl = cfg.discovery_ttl_s ?? 3600;
     const hit = this.slots.get(key);
     if (hit && this.nowS() - hit.at < ttl) return { ok: true, value: hit.meta };
@@ -132,9 +160,9 @@ export class DiscoveryCache {
     if (typeof fetch !== "function") return fail(`Discovery 取不到:没有可用的 fetch(issuer=${key})`);
     let res: FetchResponse;
     try {
-      res = await fetch(discoveryUrl(key), { headers: { accept: "application/json" } });
+      res = await fetch(discoveryUrl(key), { headers: { accept: "application/json" }, signal: timeoutSignal() });
     } catch (e) {
-      return fail(`Discovery 出网失败:${e instanceof Error ? e.message : String(e)}`);
+      return fail(`Discovery 出网失败:${outboundError(e)}`);
     }
     if (!res.ok) return fail(`Discovery 返回 ${res.status}(issuer=${key})`);
     let meta: OidcMetadata;
@@ -279,9 +307,9 @@ export class Jwks {
     if (typeof fetch !== "function") return fail(`JWKS 取不到:没有可用的 fetch(${jwksUri})`);
     let res: FetchResponse;
     try {
-      res = await fetch(jwksUri, { headers: { accept: "application/json" } });
+      res = await fetch(jwksUri, { headers: { accept: "application/json" }, signal: timeoutSignal() });
     } catch (e) {
-      return fail(`JWKS 出网失败:${e instanceof Error ? e.message : String(e)}`);
+      return fail(`JWKS 出网失败:${outboundError(e)}`);
     }
     if (!res.ok) return fail(`JWKS 返回 ${res.status}`);
     let set: { keys?: Jwk[] };
@@ -429,9 +457,10 @@ async function postForm(
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body: new URLSearchParams(form).toString(),
+      signal: timeoutSignal(),
     });
   } catch (e) {
-    return fail(`Token 端点出网失败:${e instanceof Error ? e.message : String(e)}`);
+    return fail(`Token 端点出网失败:${outboundError(e)}`);
   }
   let body: Record<string, unknown>;
   try {
@@ -547,9 +576,15 @@ export async function checkIdToken(
   const nowS = (deps.now ?? (() => Math.floor(Date.now() / 1000)))();
   if (cfg.issuer && normalizeIssuer(String(claims.iss ?? "")) !== cfg.issuer) return fail(`id_token iss=${String(claims.iss)} 与配置 issuer=${cfg.issuer} 不符`);
   const aud = claims.aud;
-  const inAud = Array.isArray(aud) ? aud.map(String).includes(cfg.client_id) : String(aud ?? "") === cfg.client_id;
+  const multiAud = Array.isArray(aud);
+  const inAud = multiAud ? aud.map(String).includes(cfg.client_id) : String(aud ?? "") === cfg.client_id;
   if (!inAud) return fail(`id_token aud=${String(aud)} 不含 client_id=${cfg.client_id}`);
-  if (typeof claims.exp === "number" && claims.exp + SKEW_S < nowS) return fail("id_token 已过期(容差外)");
+  // OIDC Core 3.1.3.7:aud 多值时 azp 必存在且必等于 client_id。只查「aud 含不含 client_id」= 一张发给
+  // 另一个客户端的票也能在这里被当成本部署的登录凭据(受众混淆)。
+  if (multiAud && claims.azp !== cfg.client_id) return fail(`id_token aud 是多值,但 azp=${String(claims.azp)} 不等于 client_id=${cfg.client_id}`);
+  // 缺 exp 一律拒:OIDC Core 把 exp 列为 MUST,「没有 exp」不是「永不过期」,而是「没人回答它什么时候过期」。
+  if (typeof claims.exp !== "number") return fail("id_token 缺 exp ⇒ 拒(缺 exp 的票没有时效边界)");
+  if (claims.exp + SKEW_S < nowS) return fail("id_token 已过期(容差外)");
   if (typeof claims.nbf === "number" && claims.nbf - SKEW_S > nowS) return fail("id_token 尚未生效(nbf)");
   if (claims.nonce !== expect.nonce) return fail("id_token nonce 与本次授权请求不符 ⇒ 拒(可能是重放)");
   if (typeof claims.sub !== "string" || !claims.sub) return fail("id_token 缺 sub");
@@ -571,9 +606,9 @@ export async function fetchUserinfo(
   if (typeof fetch !== "function") return fail("userinfo 取不到:没有可用的 fetch");
   let res: FetchResponse;
   try {
-    res = await fetch(meta.userinfo_endpoint, { headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" } });
+    res = await fetch(meta.userinfo_endpoint, { headers: { authorization: `Bearer ${accessToken}`, accept: "application/json" }, signal: timeoutSignal() });
   } catch (e) {
-    return fail(`userinfo 出网失败:${e instanceof Error ? e.message : String(e)}`);
+    return fail(`userinfo 出网失败:${outboundError(e)}`);
   }
   if (!res.ok) return fail(`userinfo 返回 ${res.status}`);
   const text = await res.text();
