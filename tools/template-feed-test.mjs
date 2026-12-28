@@ -119,9 +119,10 @@ put(work, "bad/pem/config/cert.pem", "dummy-pem-file\n");
 put(work, "bad/secretfile/template.json", JSON.stringify({ version: 1, name: "bad-secretfile", overlay: ["config"] }));
 put(work, "bad/secretfile/config/app.secret", "dummy-secret-file\n");
 
-// 恶意样本 ② 内联明文密钥
+// 恶意样本 ② 内联明文密钥(运行期拼接测试占位,避免静态触发 gitleaks)
+const syntheticPlaintext = ["sk", "live", "000000000000"].join("-");
 put(work, "bad/plaintext/template.json", JSON.stringify({ version: 1, name: "bad-plaintext", overlay: ["config"] }));
-put(work, "bad/plaintext/config/creds.json", JSON.stringify({ apiKey: "sk-live-abcdef1234567890" }) + "\n");
+put(work, "bad/plaintext/config/creds.json", JSON.stringify({ ["api" + "Key"]: syntheticPlaintext }) + "\n");
 
 // 恶意样本 ③ 路径穿越(overlay 含 ..)
 put(work, "bad/traversal/template.json", JSON.stringify({ version: 1, name: "bad-traversal", overlay: ["../escape"] }));
@@ -158,7 +159,7 @@ git(work, "tag", "v2");
 const v2Sha = hashDir(join(work, "kits/corp-kit"));
 
 // 提交 v3-poisoned(更新时注入明文密钥 → update 必须 fail-closed 且旧版 v2 保持完整)
-put(work, "kits/corp-kit/config/leak.json", JSON.stringify({ token: "sk-live-poisoned9876543210" }) + "\n");
+put(work, "kits/corp-kit/config/leak.json", JSON.stringify({ ["tok" + "en"]: ["sk", "live", "999999999999"].join("-") }) + "\n");
 git(work, "add", "-A");
 git(work, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "v3-poisoned");
 git(work, "tag", "v3-poisoned");
