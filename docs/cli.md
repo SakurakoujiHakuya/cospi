@@ -175,17 +175,13 @@ cospi grant remove <subject> <resource-id>        # 别名 rm / revoke
 - 没有 grant 就没人能用（默认 deny）。`cospi skill share <名> --to *` 才是显式全员开放。
 - daemon 可达时 `grant` 一律走 `POST /v1/admin/grants` 管理面，读到的也是 daemon 的**生效面**（与磁盘真源不一致时点名打印并以非 0 退出）；不可达才回退离线直写，回退前先取 `write.lock`（拿不到锁 = 当场拒写退出）。403 / 404 这类"daemon 明确拒"**不回退**离线写。
 
-### 本机免登录与 passkey
+### passkey
 
 ```bash
 cospi panel            # 打印 / 打开带一次性短命票的链接
 cospi panel pair       # 打配对码（另一台机器先输一次码，之后靠 cookie）
-cospi panel local      # 武装本机免登录面：铸一把 30 天档的 chat 档会话票
 ```
 
-- `POST /v1/auth/local` **只在绑环回时存在**。绑 `0.0.0.0` / 网卡 IP 时这条面**根本不存在**（回 404，不是 403——不给探测者"这里有个免登录口"的信号），且要求 `principals.json` 是 0600。
-- 换到的是 **chat 档 + 绑 person 的会话票** ⇒ **免登录 ≠ 全量读**，跨人读面仍要 `READ_ALL_RESOURCE` 或委托项。
-- 关掉它：`cospi token revoke --user local`（撤销即关，**不自动补铸**）。
 - passkey（WebAuthn）**仅 `http://localhost:<port>` 可用**，`127.0.0.1` 与 LAN IP 在 Chrome 下不可用。
 
 ---
