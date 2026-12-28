@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: cospi
-  text: Git 为真源的个人与团队数字员工底座
-  tagline: 基于 pi 执行内核、自建 ModelGW 与单写者状态机 Engine，统一处理计量、凭据保护、权限与扩展。
+  text: Git 与本地文件为真源的数字员工底座
+  tagline: 一台常驻 daemon 收事件、派工单、调度执行体、记台账；权限、预算与审计是系统规则，不是口头约定。
   image:
     src: /logo.svg
     alt: cospi 极简线条猫猫 π 标识
@@ -20,61 +20,63 @@ hero:
       link: https://github.com/cospi-agent/marketplace
 
 features:
-  - title: Git 与本地文件即唯一真源
-    details: 技能、工作流、权限清单、插件配置在自己的仓库里版本化管理，带 pre-commit 审计与备份迁移。
-  - title: 凭据保护与全链路脱敏
-    details: 敏感文件排除出 Git、MR 与备份；工单、失败分支、补丁、归档与插件出口统一脱敏。
-  - title: 双层扩展与权限闸
-    details: daemon 侧 PluginHost 声明权限加载插件；worker 侧 pi 扩展逐票授权物化，支持计划段收窄和 required 预检。
-  - title: 计量、预算与审批
-    details: ModelGW 五维台账、具名票、OIDC、日预算、破坏性四档审批与 OTLP 遥测。
-  - title: 分级算力与薄渠道
-    details: L0 本机 worktree、L1 硬件隔离 VM、平台中立 L2 Runner 与外部拉取执行体，渠道只做适配。
-  - title: 多机与主从协同
-    details: 永不同步 SQLite；Git 管声明、按节点 JSONL 管事实，插件承载异步协作。
+  - title: 五词主链
+    details: Event → Trigger → Ticket → Executor → Report(+ledger)。新能力必须先归位到 EventSource / Executor / Tool / Storage 四条缝之一。
+  - title: 两棵树，都不进 Git 的只有 runtime
+    details: 工程根是版本化的声明面；`runtime/` 是过程产物（会话、日志、缓存、worktree），删了不影响账目。
+  - title: 权限是白名单，未声明即抛
+    details: 插件能力词表封闭。`permissions` 没写的 `api.*` 调用直接抛错，不静默降权。
+  - title: 模型流量单点出口
+    details: 所有模型调用经 ModelGW，按 user × channel × purpose × class × transport 五维入台账；不经网关的调用 = 计量盲区。
+  - title: 凭据不落盘
+    details: 配置里写 `"env:VAR"`，缺失即加载失败；出口统一脱敏，密钥不随备份、日志与归档外流。
+  - title: 分级算力
+    details: L0 本机 worktree、L1 硬件隔离 VM、平台中立的 L2 Runner 与固化函数，外加外部 / 人类执行体。
 ---
 
-## 从 npm 创建工程
+## 三十秒建立心智模型
 
-```bash
-npx @cospi/cli@latest create my-agent --pm npm --no-install
-cd my-agent
-npm install
+一条任务在 cospi 里只会走一条路：
+
+```mermaid
+flowchart LR
+  E[Event 发生的事] --> T[Trigger 过滤队列]
+  T --> R[Router 判断要不要干]
+  R --> K[Ticket 工单]
+  K --> X[Executor 执行体]
+  X --> G[ModelGW 唯一模型出口]
+  G --> L[(ledger 台账)]
+  X --> P[Report 交付物]
 ```
 
-在新工程根目录按 [快速上手](./quickstart) 配置 `gw.json` 与受控密钥后启动：
+四个词记住就够了：
 
-```bash
-npx @cospi/cli service start
-npx @cospi/cli doctor
-```
+| 词 | 是什么 | 反面 |
+| --- | --- | --- |
+| **Ticket** | 唯一执行单元。Router 派发的一切工作都以工单存在 | 没有工单的模型调用只允许是决策与摘要类 |
+| **Executor** | 谁干活：本机 pi、VM、远端 Runner、外部程序、人 | 换执行体不换概念 |
+| **`permissions`** | 插件能力白名单 | 没声明就用 = 抛错，不是"降级放行" |
+| **`env:VAR`** | 密钥引用写法 | 变量缺失 = 加载即拒，不静默当成"没配" |
 
-环境要求为 Node.js ≥ 23.6、npm、Git。发布包使用编译后的 JavaScript，不需要克隆源码或全局安装 CLI。这里 npm 包名是 `@cospi/cli`，不要换成 `npx cospi`；正常安装需包含脚手架声明的 devDependencies。控制面板位于 `http://127.0.0.1:3470/panel`。
+## 我该读哪一篇
 
-## 核心能力全景
-
-| 能力域 | 实现与入口 |
+| 你是谁 / 想干什么 | 从这里开始 |
 | --- | --- |
-| 执行内核 | SQLite + Drizzle 单写者状态机、并发 slot、持久化 effects 与恢复、超时、GC；[CLI](./cli) · [架构](./architecture) |
-| Router 对话层 | Mastra Agent + Vercel AI SDK，经 ModelGW；确定性会话折叠与 wiki 盘点；`npx @cospi/cli chat` |
-| 分级算力 | L0 worktree、L1 quicksand VM、平台中立 L2 Runner 与固化函数、外部/人类执行体 |
-| 凭据与数据保护 | 敏感文件拦截、临时区排除出备份、已知凭据与特征脱敏；[配置](./config) · [迁移](./upgrade) |
-| 身份与权限 | principals、OAuth2/OIDC、identity ↔ person、版本化 grants 与审计 |
-| 计量与可观测 | 五维台账、reconcile、OTLP、面板 SSE；`npx @cospi/cli usage` |
-| 插件与市场 | PluginHost 权限、requires、cron、HTTP/SSE、[官方市场](https://github.com/cospi-agent/marketplace)；[插件开发](./plugin-dev) · [市场与分发面](./plugin-market) |
-| MCP 工具面（HTTP 单面） | daemon `POST /v1/mcp`（#151 起唯一面；工具清单见[能力事实矩阵](./capabilities.generated#mcp-tools)）；[客户端接入](./integration) |
-| magpie 插件 | Agents 页管理 cospi（写入 `~/.cospi/magpie.json` 全局覆盖）+ page 加载 cospi 面板；[插件指南](./magpie) |
-| pi 执行期扩展 | 手工与插件声明合并、逐票授权、计划段收窄、required 预检；[开发指南](./plugin-dev) |
-| 知识与自我进化 | FTS5、ACL 知识源、memory / knowledge、curate → review、repofs 与受保护进化 |
-| Hooks 与主动性 | 文件夹热重载 Hooks、两级过滤 Trigger、Watchdog；[Hooks](./hooks) |
-| 多机与主从 | 节点角色、防环 hop_count、受控 sync、Git / JSONL / 信封；[多机协同](./multi-node) |
+| 第一次装，想跑通一条任务 | [快速上手](/quickstart) |
+| 想知道整体怎么拼、为什么这样设计 | [总体架构](/architecture) · [设计宪法](/DESIGN) |
+| 要改配置、加模型、接 MCP / 飞书 / GitHub | [配置手册](/config) · [接入测试指南](/integration) |
+| 只想查命令怎么写 | [CLI 参考](/cli) |
+| 要写插件或 pi 执行期扩展 | [插件与扩展开发](/plugin-dev) · [插件市场与分发面](/plugin-market) |
+| 要写文件夹承载的自动化钩子 | [Hooks 指南](/hooks) |
+| 多台机器 / 主从协同 | [多机同步与主从协同](/multi-node) |
+| 要换机、升级、回滚 | [数据迁移与更新](/upgrade) |
+| 在 Windows 上部署 | [Windows 部署与 PATH](/windows) |
+| 想知道哪些能力有代码、哪些还缺 | [能力与差距](/capabilities) · [能力事实矩阵（自动生成）](/capabilities.generated) |
 
-## 文档导航
+## 环境要求
 
-[快速上手](./quickstart) · [对比](./comparison) · [介绍与推广](./promo) · [接入指南](./integration)
+Node.js ≥ 23.6、npm、Git。发布包跑编译后的 JavaScript，不需要克隆源码，也不需要全局装 CLI。
 
-[CLI](./cli) · [配置](./config) · [迁移与更新](./upgrade) · [magpie 插件](./magpie)
-
-[架构](./architecture) · [插件与 pi 扩展](./plugin-dev) · [Hooks](./hooks) · [多机](./multi-node) · [能力事实矩阵（自动生成）](./capabilities.generated)
-
-[设计宪法](./DESIGN) · [调研报告](./RESEARCH)
+:::tip 命令口径
+对外文档一律写 `npx @cospi/cli <命令>`。npm 包名是 `@cospi/cli`，`cospi` 只是它提供的可执行文件名——`npx cospi` 不存在。在源码仓里开发时才用 `node packages/cli/src/main.ts <命令>`。
+:::

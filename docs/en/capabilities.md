@@ -157,8 +157,8 @@
 | Capability | Description | Evidence |
 | --- | --- | --- |
 | Folder-based | `stateDir/hooks/<name>/` (HOOK.md + handler), startup scan + live hot reload (500ms debounce), no daemon restart | `hooks-test.mjs` |
-| Dual event names | Always emits native `cospi:<domain event>`; where semantics align, mapped to OpenClaw names (command:new/message:sent/session:patch/gateway:*) | `hooks-test.mjs` |
-| Dispatch semantics | Sequential await, exceptions swallowed-and-logged, timeout abandons waiting but not side effects (aligned with OpenClaw internal hooks); handler signatures/event shapes/metadata isomorphic, migration is zero-code-change | `hooks-test.mjs`, `docs/hooks.md` |
+| Dual event names | Always emits native `cospi:<domain event>`; **exactly two true-alias mappings** (`ticket.created→command:new`, `report.delivered→message:sent`) — approximate ones were deleted | `hooks-test.mjs` |
+| Dispatch semantics | `Promise.all` **concurrent** dispatch, exceptions swallowed-and-logged, timeout is a **real abort** (ctx write gates close; child processes and in-flight fetches are cancelled); handler signature is two-arg `(event, ctx)` and `ctx` only exposes declared permissions | `hooks-test.mjs`, `docs/hooks.md` |
 
 ### Proactivity & guardianship
 

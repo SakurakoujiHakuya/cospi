@@ -165,8 +165,8 @@
 | 能力 | 说明 | 证据 |
 | --- | --- | --- |
 | 文件夹承载 | `stateDir/hooks/<name>/`（HOOK.md + handler），启动扫描 + 实时热重载（500ms 防抖），不重启 daemon | `hooks-test.mjs` |
-| 事件双名 | 恒发原生 `cospi:<域事件>`；语义对齐处映射 OpenClaw 名（command:new/message:sent/session:patch/gateway:*） | `hooks-test.mjs` |
-| 派发语义 | 顺序 await、异常吞录继续、超时放弃等待不取消副作用（OpenClaw internal hooks 对齐）；handler 签名/事件形/元数据同构，迁移零改码 | `hooks-test.mjs`、`docs/hooks.md` |
+| 事件双名 | 恒发原生 `cospi:<域事件>`；**只有两条真等价别名**（`ticket.created→command:new`、`report.delivered→message:sent`），近似项已删 | `hooks-test.mjs` |
+| 派发语义 | `Promise.all` **并发**派发、异常吞录继续、超时**真 abort**（ctx 写口封锁 + 子进程/在途 fetch 取消）；handler 签名 `(event, ctx)` 两参，`ctx` 只给已声明权限的能力 | `hooks-test.mjs`、`docs/hooks.md` |
 
 ### 主动性与守护
 

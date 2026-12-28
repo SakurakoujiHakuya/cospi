@@ -164,7 +164,7 @@ No vocabulary additions; new entries declare `requires_host`/`note` per the tabl
 
 - **OutputDoc single source of truth**: `@cospi/core` exports the Zod schema (`OutputDocSchema`, `version: 1`) and the shared block vocabulary `Text / Table / KeyValue / ToolTrace / FourLine / Approval(actions) / Form / Divider`; `.describe()` annotations travel through `z.toJSONSchema()` (AI-readable).
 - **Built-in report specs** (core standardises only this class): `report` / `approval` / `brief` (`{ id, description, schema }`); plugins register extra formats via `api.report.format()` — ids are namespaced `<plugin>:<id>`, duplicates and bad schemas are rejected at load time.
-- **Discoverability**: read-only MCP resources `cospi://output-formats.json` / `cospi://output-formats.md` export the registry plus the project preference in `config/output.json` (`"*"` wildcard channel → default `report`).
+- **Discoverability**: the registry plus the project preference in `config/output.json` (`"*"` wildcard channel → default `report`) is queried on demand — there is no `cospi://` resource URI and no second registry file.
 - **On-demand query (#134)**: real tools `format_list` (id + one-line description, no schema) / `format_get` (description + full JSON Schema) are exposed on the single MCP face (daemon HTTP `/v1/mcp`; no second face since #151) and the worker CLI (`cospi format list|get`), narrowed by ticket/channel preferences and `capabilities.formats`; the worker prompt carries only minimal guidance (no schema stuffed in); external executors receive a `format` block in the `/v1/exec/claim` lease payload (same link).
 - **Streaming frame protocol**: `OutputFrame` = `start (seq 0, doc?) → update (full-doc snapshot)* | delta (appendText/upsertBlock/removeBlock)* → final (full doc fallback)`, closed by `error`; `applyDelta(doc, delta)` is a pure reducer; **apply only on contiguous seq** (a gap is dropped and the consumer waits for the next snapshot); `foldOutputFrame(s)` folds a delta stream into snapshots.
 - **Delivery semantics**: frames are best-effort (droppable, await the next snapshot); `final` is durable (reuses `deliver_report` + `effects.once_key`, no new idempotency key); backlog is handled by `OutputSnapshotCoalescer` (latest snapshot only + pacing / 429 `retry_after` aware), and `abortableOutputFrames` supports abort across reload (`AsyncIterator.return`).
@@ -374,6 +374,8 @@ Write extension bodies against pi's `ExtensionFactory` (`import type { Extension
 ## Five-word verb face & roles (issue #109)
 
 The only naming for plugin capabilities is the **seven domains** (`api.<domain>`; the five-word chain plus the env/model support faces):
+
+**But a domain word does not unlock the legacy member of the same name.** `permissions: ["ticket"]` grants `api.ticket.*` only — `api.submit` still needs the legacy word `submit`. `role` feeds `domains` only, never `granted`. The §1 table's Permission column lists the **load gate**, not the owning domain.
 
 | Domain | Face | Content |
 | --- | --- | --- |

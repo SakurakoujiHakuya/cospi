@@ -57,8 +57,9 @@ Two common real scenarios push single-machine cospi into multi-node shape:
 
 // plugins.json: scheduled archiving and IM channels only run on the primary
 [
-  { "module": "@cospi/archive", "name": "archive", "enabled": true, "permissions": ["cron"], "only_on": "primary" },
-  { "module": "@cospi/feishu",  "name": "feishu",  "enabled": true, "permissions": ["channel"], "only_on": "primary" },
+  // illustrative names — the main repo ships only console.ts / webapp.ts; everything else is installed from the marketplace
+  { "module": "@cospi/archive",   "name": "archive",   "enabled": true, "permissions": ["cron"],   "only_on": "primary" },
+  { "module": "@cospi/feishu",    "name": "feishu",    "enabled": true, "permissions": ["channel"], "only_on": "primary" },
   { "module": "@cospi/node-sync", "name": "node-sync", "enabled": true, "permissions": ["sync", "submit", "cron"] }
 ]
 ```

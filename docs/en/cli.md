@@ -1,6 +1,10 @@
 # CLI Reference
 
-Single entry: `cospi <command>` (run from the workspace root; this page writes `cospi` for `node packages/cli/src/main.ts` in the source repo — `pnpm cospi <command>` or an alias works too). Global environment variables: `COSPI_HOME` (state directory: **unset = the nearest ancestor directory containing `cospi.json`**, and only when none exists `<cwd>/.cospi` — so the daemon always runs in the project `cospi create` built), `COSPI_TOKEN` (enables authentication when set). Full Chinese reference: [CLI 参考](/cli).
+Single entry: `npx @cospi/cli <command>` — inside a generated workspace that resolves to the locally installed CLI. In the cospi source repo the equivalent is `node packages/cli/src/main.ts <command>`; under pnpm inside a generated workspace it is `pnpm exec cospi <command>`. This page writes the bare `cospi <command>` as shorthand for all three. There is no `npx cospi` — the package is `@cospi/cli`.
+
+**Flag syntax**: the argv parser only treats `--xxx` as a flag. A single-dash `-n` is not a flag — it lands in the positional list, so `service logs -n 100` silently falls back to the default 40 lines. Write `--n 100`.
+
+Global environment variables: `COSPI_HOME` (state directory: **unset = the nearest ancestor directory containing `cospi.json`**, and only when none exists `<cwd>/.cospi` — so the daemon always runs in the project `cospi create` built), `COSPI_TOKEN` (enables authentication when set). Full Chinese reference: [CLI 参考](/cli).
 
 ## Workspace creation
 
@@ -14,7 +18,7 @@ Single entry: `cospi <command>` (run from the workspace root; this page writes `
 | --- | --- |
 | `cospi start` | Start the daemon (gateway + panel + worker scheduling + plugin loading). Idempotent: refuses a second instance |
 | `cospi stop` | Stop the daemon (clears the pid) |
-| `cospi service start\|stop\|restart\|status\|logs [-n N]\|install\|uninstall` | Service management: daemon lifecycle/status/logs; `install`/`uninstall` register/unregister autostart (platform support per command output) |
+| `cospi service start\|stop\|restart\|status\|logs [--n N]\|install\|uninstall` | Service management: daemon lifecycle/status/logs; `install`/`uninstall` register/unregister autostart (platform support per command output) |
 | `cospi uninstall [dir] [--yes] [--dry-run]` | **Remove an instance**: stop its daemon → unregister autostart → delete the instance directory → drop the global instance-registry entry. Defaults to the current instance (`COSPI_HOME`, else the nearest directory holding `cospi.json`). **Safety gate**: a target without a valid `cospi.json` is refused (non-zero exit, directory untouched); non-interactive runs must pass `--yes` |
 | `cospi doctor [--prune]` | **Post-install/upgrade self-check**: schema, daemon, gateway, principals, oauth, approval templates, plugins, four-layer dependency consistency, ledger/ticket/wiki stats; lockstep or lockfile drift is an error. Also reports stale entries in the global instance registry (`~/.local/share/cospi/instances/instances.json`); `--prune` removes them |
 | `cospi upgrade [target] [--dry-run\|--yes\|--no-restart\|--no-backup\|--skip-plugins\|--json]` | One-shot upgrade: lockstep packages → stop + snapshot → replay managed files → zero-model smoke run; auto-rollback on failure (still exits non-zero). See [Upgrade & Rollback](/en/upgrade) |
