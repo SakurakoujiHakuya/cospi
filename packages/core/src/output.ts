@@ -912,7 +912,7 @@ export function resolveDeliverTargets(ticket: { channel?: string | null; deliver
  * 仅当调用方未提供 target 时回退两段 `deliver:<ticketId>:<assignmentId>`)。
  */
 export function deliverOnceKey(ticketId: string, assignmentId: string, target?: string): string {
-  if (!ticketId || !assignmentId) throw new Error("deliverOnceKey: ticketId/assignmentId 必填(once_key 要素缺失)");
+  if (!ticketId || !assignmentId) throw new Error("deliverOnceKey 缺少 ticketId 或 assignmentId(once_key 要素缺失)");
   const t = typeof target === "string" ? target.trim() : "";
   return t ? `deliver:${ticketId}:${assignmentId}:${t}` : `deliver:${ticketId}:${assignmentId}`;
 }
